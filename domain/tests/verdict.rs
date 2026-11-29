@@ -153,7 +153,7 @@ fn too_few_examples() {
 }
 #[test]
 fn bad_target() {
-    for target in [0.4, 1.0] {
+    for target in [0.4, 1.0, f64::NAN] {
         assert!(verdict::calibrate(&noul(), BackendKind::Systemone, &[], target, None).is_err());
     }
 }
