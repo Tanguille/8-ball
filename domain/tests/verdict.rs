@@ -311,15 +311,20 @@ fn rerank_side_without_evidence_stays_undecided() {
     assert!(no_at < 0.0);
 }
 #[test]
-fn minimum_side_is_exact_at_target_0_9() {
-    // 1 / (1 - 0.9) is 10, so 10 correct examples are enough.
-    let examples: Vec<_> = (0..10).map(|_| example(0.97, "yes")).collect();
-    let (bands, _) =
-        verdict::calibrate(&noul(), BackendKind::Systemone, &examples, 0.9, None).unwrap();
-    let Bands::Noul { yes_at, .. } = bands else {
-        panic!("noul bands")
-    };
-    assert!((yes_at - 0.97).abs() < 1e-9, "yes_at = {yes_at}");
+fn minimum_side_is_exact_at_targets_0_9_and_0_8() {
+    // 1 / (1 - target) is 10 and 5, but floating point made both one higher before the rounding fix.
+    for (target, count) in [(0.9, 10), (0.8, 5)] {
+        let examples: Vec<_> = (0..count).map(|_| example(0.97, "yes")).collect();
+        let (bands, _) =
+            verdict::calibrate(&noul(), BackendKind::Systemone, &examples, target, None).unwrap();
+        let Bands::Noul { yes_at, .. } = bands else {
+            panic!("noul bands")
+        };
+        assert!(
+            (yes_at - 0.97).abs() < 1e-9,
+            "target {target}: yes_at = {yes_at}"
+        );
+    }
 }
 #[test]
 fn level_cutoff_ignores_wrong_examples() {
