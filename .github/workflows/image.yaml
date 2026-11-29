@@ -56,8 +56,9 @@ jobs:
             next=v0.1.0
           elif [ -z "$next" ]; then
             IFS=. read -r major minor patch <<< "${last#v}"
-            # A release that failed after its pushes left the chart without a tag; reusing that version overwrote it
-            # in place, so Renovate never saw the fix (0.1.29). Skip every version the registry already holds.
+            # Before the release step came first, a run that failed after pushing its chart left that version in the
+            # registry without a Git tag; reusing it overwrote the chart in place, so Renovate never saw the fix
+            # (0.1.29). Skip every version the registry already holds.
             token=$(curl -fsS "https://ghcr.io/token?scope=repository:tanguille/charts/eightball:pull" | jq -r .token)
             while
               patch=$((patch + 1))
