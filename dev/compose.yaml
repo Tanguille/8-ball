@@ -3,7 +3,7 @@
 # runs Decider Flash v1.3. On the 4-CPU runners Flash took 1.3 to 1.6 times as long per case, the live tests took
 # 1.75 times as long, and one case exceeded the 20 s backend timeout (docs/benchmark.md, Decider Flash v1.3).
 x-llama: &llama
-  image: ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:7c03885f657cc7a4bdf0202f57fde8d5419ab3f1ce409a3a2d631cd689778660
+  image: ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:ed4391b3f595d86b137aab92bd88a6110a25ae7a529b1b5d8f42c7c470607a8d
   user: "${EIGHTBALL_DEV_UID}:${EIGHTBALL_DEV_GID}"
   devices:
     - /dev/dri:/dev/dri
