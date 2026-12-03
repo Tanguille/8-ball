@@ -42,8 +42,18 @@ const MIN_RETRY: Duration = Duration::from_secs(1);
 pub struct BackendError(pub String);
 
 impl From<Error> for BackendError {
+    /// reqwest's message leaves out its causes, such as "Connection refused", so this joins them in.
     fn from(error: Error) -> Self {
-        Self(error.to_string())
+        let causes = std::iter::successors(Some(&error as &dyn std::error::Error), |cause| {
+            cause.source()
+        });
+
+        Self(
+            causes
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(": "),
+        )
     }
 }
 
@@ -183,7 +193,8 @@ impl Endpoint {
             return Err(http_error(status, &text, hint));
         }
 
-        serde_json::from_str(&text).map_err(|e| BackendError(e.to_string()))
+        serde_json::from_str(&text)
+            .map_err(|e| http_error(status, &text, &format!("; not JSON: {e}")))
     }
 
     /// Waits for this request's turn under `requests_per_minute`.
@@ -219,8 +230,9 @@ impl Endpoint {
         } else {
             models = self.get_info_json("/v1/models").await.map_err(|e| {
                 BackendError(format!(
-                    "cannot detect kind of {}: {e}; set kind in config",
-                    self.name
+                    "cannot detect kind of {}: {}; set kind in config",
+                    self.name,
+                    BackendError::from(e)
                 ))
             })?;
             let data = models["data"].as_array().map_or(&[][..], Vec::as_slice);

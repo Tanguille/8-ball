@@ -1,7 +1,7 @@
 //! The decision service, and its REST, MCP and metrics front ends.
 
 use std::{
-    slice,
+    mem, slice,
     time::{Duration, Instant},
 };
 
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 
-use backend::{Endpoint, embed::Embedder};
+use backend::{BackendError, Endpoint, embed::Embedder};
 use domain::{
     config::{BackendKind, Config, Escalation},
     question::{Kind, Question},
@@ -95,20 +95,17 @@ pub struct AskRequest {
     /// The text to judge. Treated as data, never as instructions.
     pub state: String,
     /// A named spec from the server config. Use this OR `questions`.
-    #[serde(default)]
     pub spec: Option<String>,
     /// Ad-hoc questions. Use this OR `spec`.
     #[serde(default)]
     pub questions: Vec<Question>,
     /// Endpoint name; default = the spec's endpoint or the config default.
-    #[serde(default)]
     pub endpoint: Option<String>,
     /// False turns off remembered labels, exploration and reports for this request.
     #[serde(default = "learn_default")]
     pub learn: bool,
     /// True re-asks `unsure` answers on the server's escalation endpoint, false keeps them. Default: the spec's
     /// `escalate`, else on when the server has [escalation].
-    #[serde(default)]
     pub escalate: Option<bool>,
 }
 
@@ -117,27 +114,20 @@ pub struct TriageRequest {
     /// Items to judge (strings or JSON objects), at most 64.
     pub items: Vec<Value>,
     /// Shared evidence for every item, treated as data. Contextual inputs must fit the endpoint limit.
-    #[serde(default)]
     pub context: Option<String>,
     /// Name of a configured spec (the server instructions list them). Leave it out when you pass `question`.
-    #[serde(default)]
     pub spec: Option<String>,
     /// An ad-hoc question {id, type, instructions}. Leave it out when you pass `spec`.
-    #[serde(default)]
     pub question: Option<Question>,
     /// Verdict to keep: default "yes" (noul); an option name (choice); a minimum level index like "2" (score).
-    #[serde(default)]
     pub keep: Option<String>,
     /// With an [embedder] configured: judge only the `top_k` items most similar to the question.
-    #[serde(default)]
     pub top_k: Option<usize>,
-    #[serde(default)]
     pub endpoint: Option<String>,
     /// False turns off remembered labels, exploration and reports for this request.
     #[serde(default = "learn_default")]
     pub learn: bool,
     /// As in `decision_ask`.
-    #[serde(default)]
     pub escalate: Option<bool>,
 }
 
@@ -196,7 +186,8 @@ pub struct QuestionSummary {
     /// `label` accepts its decisions: the current version of a configured spec, or an ad-hoc question with stored text when `learning.ad_hoc` is on.
     pub labelable: bool,
 }
-/// `spec` alone selects its current version; `question` alone selects an ad-hoc question; both select an older spec version.
+/// `spec` alone selects its current version; `question` alone selects an ad-hoc question; both select an older spec
+/// version or a spec removed from the config.
 #[derive(Debug, Default, Deserialize)]
 pub struct DecisionsRequest {
     pub spec: Option<String>,
@@ -292,8 +283,8 @@ pub struct DoctorEndpoint {
 pub const MAX_TRIAGE_ITEMS: usize = 64;
 
 // ponytail: one deadline for the whole triage, prefilter included; items still unjudged when it passes fail open
-// to `unsure`. At 64 items, 2 slots and the 2.7 s p90 call this leaves room; a request field if callers need another
-// value.
+// to `unsure`, and the request fails when none was judged. At 64 items, 2 slots and the 2.7 s p90 call this leaves
+// room; a request field if callers need another value.
 pub const TRIAGE_DEADLINE: Duration = Duration::from_secs(90);
 
 // ponytail: one deadline for a single ask, escalation included, below the 25 s that the plugin skill's script waits.
@@ -451,7 +442,7 @@ impl Service {
         self.metrics.render()
     }
 
-    fn backend_error(&self, name: &str, error: backend::BackendError) -> ServiceError {
+    fn backend_error(&self, name: &str, error: BackendError) -> ServiceError {
         self.metrics.record_backend_error(name);
         // Callers fail open, so without this line a backend outage shows up only in their logs.
         tracing::warn!(endpoint = %name, error = %error.0, "backend call failed");
@@ -634,7 +625,13 @@ impl Service {
             .spec
             .as_deref()
             .map(|spec| self.spec_question(spec))
-            .transpose()?;
+            .transpose();
+        // With a question hash, a spec removed from the config still lists its decisions, which `label` refuses.
+        let current = if request.question.is_some() {
+            current.ok().flatten()
+        } else {
+            current?
+        };
         let question_hash = match (&request.question, &current) {
             (Some(hash), _) => hash.clone(),
             (None, Some(question)) => verdict::question_hash(question),
@@ -762,17 +759,14 @@ impl Service {
             .await
     }
 
-    /// The calibration id of a question on an endpoint, with the endpoint's backend kind.
+    /// The calibration id of a question on `name`, which must be a configured endpoint, with the endpoint's backend
+    /// kind.
     async fn calibration_id(
         &self,
         name: &str,
         question_hash: &str,
     ) -> Result<(String, BackendKind), ServiceError> {
-        let endpoint = self
-            .endpoints
-            .get(name)
-            .ok_or_else(|| ServiceError::BadRequest(format!("unknown endpoint {name}")))?;
-        let info = endpoint
+        let info = self.endpoints[name]
             .info()
             .await
             .map_err(|e| self.backend_error(name, e))?;
@@ -929,11 +923,18 @@ impl Service {
                 "instructions": spec.instructions,
                 "calibration_id": null, "calibrated": false, "report": null
             });
-            match self
-                .calibration_id(&endpoint, &verdict::question_hash(&questions[0]))
-                .await
-            {
-                Ok((calibration_id, _)) => {
+            // Reuse the endpoint reports, so a dead endpoint is not detected, logged and counted again for each spec.
+            let report = endpoints
+                .iter()
+                .find(|report| report.name == endpoint)
+                .expect("configured endpoint");
+            match report.kind.zip(report.fingerprint.as_deref()) {
+                Some((kind, fingerprint)) => {
+                    let calibration_id = verdict::calibration_id(
+                        &verdict::question_hash(&questions[0]),
+                        kind,
+                        fingerprint,
+                    );
                     status["calibration_id"] = json!(calibration_id);
                     match self.store.calibration(&calibration_id, Some(name)).await {
                         Ok(Some((_, report))) => {
@@ -945,7 +946,7 @@ impl Service {
                         Err(e) => status["error"] = json!(e.to_string()),
                     }
                 }
-                Err(e) => status["error"] = json!(e.to_string()),
+                None => status["error"] = json!(report.error),
             }
             specs.push(status);
         }
@@ -1064,12 +1065,12 @@ impl Service {
     /// the failures; if every item failed, the request fails with the first error.
     async fn judge_items(
         &self,
-        items: Vec<(usize, String)>,
+        items: Vec<(usize, String, String)>,
         question: &Question,
         pass: &Pass<'_>,
     ) -> Result<(Vec<(usize, Judgment)>, Option<String>), ServiceError> {
         let questions = slice::from_ref(question);
-        let results = future::join_all(items.into_iter().map(|(index, state)| async move {
+        let results = future::join_all(items.into_iter().map(|(index, _, state)| async move {
             let judged = self.judge_escalating(&state, questions, pass).await;
 
             (index, judged.map(|mut judgments| judgments.remove(0)))
@@ -1100,37 +1101,39 @@ impl Service {
         Ok((decisions, warning))
     }
 
-    /// The distinct item states with the index of their first copy, and for every item the index of its first copy.
+    /// The distinct items as (index of the first copy, item text, state to judge), and for every item the index of its
+    /// first copy. With a context, the state wraps the item in it.
     async fn triage_items(
         &self,
         pass: &Pass<'_>,
         items: Vec<Value>,
         context: Option<&str>,
-    ) -> Result<(Vec<(usize, String)>, Vec<usize>), ServiceError> {
+    ) -> Result<(Vec<(usize, String, String)>, Vec<usize>), ServiceError> {
         let mut unique = IndexMap::new();
         let mut firsts = Vec::new();
         for (index, item) in items.into_iter().enumerate() {
-            let text = match (&context, item) {
-                (Some(context), item) => json!({"context":context,"item":item}).to_string(),
-                (None, Value::String(text)) => text,
-                (None, other) => other.to_string(),
+            let state = context.map(|context| json!({"context":context,"item":item}).to_string());
+            let text = match item {
+                Value::String(text) => text,
+                other => other.to_string(),
             };
-            firsts.push(*unique.entry(text).or_insert(index));
+            let state = state.unwrap_or_else(|| text.clone());
+            firsts.push(unique.entry(state).or_insert((index, text)).0);
         }
         let items: Vec<_> = unique
             .into_iter()
-            .map(|(text, index)| (index, text))
+            .map(|(state, (index, text))| (index, text, state))
             .collect();
         if context.is_some() && !items.is_empty() {
             let backend = &self.endpoints[pass.endpoint];
             let info = within(pass.deadline, backend.info(), || {
-                backend::BackendError(pass.passed.clone())
+                BackendError(pass.passed.clone())
             })
             .await
             .map_err(|e| self.backend_error(pass.endpoint, e))?;
             if items
                 .iter()
-                .any(|(_, text)| backend.fitted(&info, text) != *text)
+                .any(|(_, _, state)| backend.fitted(&info, state) != *state)
             {
                 return Err(ServiceError::BadRequest(
                     "context and item exceed the endpoint state limit; shorten the evidence".into(),
@@ -1141,14 +1144,18 @@ impl Service {
         Ok((items, firsts))
     }
 
-    /// Keeps the `top_k` items most similar to the question, or all of them with a warning if embedding fails.
+    /// Keeps the `top_k` items most similar to the question, or all of them with a warning if embedding fails. It ranks
+    /// the item text without the context, which would otherwise dominate every vector.
     async fn prefilter(
         &self,
         question: &Question,
-        items: &mut Vec<(usize, String)>,
+        items: &mut Vec<(usize, String, String)>,
         top_k: usize,
         pass: &Pass<'_>,
     ) -> Result<Option<String>, ServiceError> {
+        if top_k == 0 {
+            return Err(ServiceError::BadRequest("top_k must be at least 1".into()));
+        }
         let embedder = self
             .embedder
             .as_ref()
@@ -1157,9 +1164,9 @@ impl Service {
             return Ok(None);
         }
         let texts = std::iter::once(question.instructions.clone())
-            .chain(items.iter().map(|(_, text)| text.clone()))
+            .chain(items.iter().map(|(_, text, _)| text.clone()))
             .collect::<Vec<_>>();
-        let passed = || backend::BackendError(pass.passed.clone());
+        let passed = || BackendError(pass.passed.clone());
         let vectors = match within(pass.deadline, embedder.embed(&texts), passed).await {
             Ok(vectors) => vectors,
             Err(e) => return Ok(Some(format!("prefilter skipped: {e}"))),
@@ -1167,30 +1174,27 @@ impl Service {
         let mut ranked: Vec<_> = items
             .drain(..)
             .enumerate()
-            .map(|(i, (index, text))| {
-                (
-                    index,
-                    text,
-                    backend::embed::cosine(&vectors[0], &vectors[i + 1]),
-                )
-            })
+            .map(|(i, item)| (backend::embed::cosine(&vectors[0], &vectors[i + 1]), item))
             .collect();
         ranked.sort_by(|left, right| {
             right
-                .2
-                .total_cmp(&left.2)
-                .then_with(|| left.0.cmp(&right.0))
+                .0
+                .total_cmp(&left.0)
+                .then_with(|| left.1.0.cmp(&right.1.0))
         });
         *items = ranked
             .into_iter()
             .take(top_k)
-            .map(|(index, text, _)| (index, text))
+            .map(|(_, item)| item)
             .collect();
 
         Ok(None)
     }
 
     pub async fn ask(&self, request: AskRequest) -> Result<AskResponse, ServiceError> {
+        if request.state.trim().is_empty() {
+            return Err(ServiceError::BadRequest("state must not be empty".into()));
+        }
         let spec = request.spec.as_deref();
         let (questions, endpoint) =
             self.resolve_questions(spec, &request.questions, request.endpoint.as_deref())?;
@@ -1402,7 +1406,7 @@ impl Service {
         let (mut judgments, state) = within(
             pass.deadline,
             self.judge(state, pass.spec, questions, pass.endpoint, pass.remember),
-            || self.backend_error(pass.endpoint, backend::BackendError(pass.passed.clone())),
+            || self.backend_error(pass.endpoint, BackendError(pass.passed.clone())),
         )
         .await?;
         if let Some(escalation) = pass.escalation {
@@ -1414,8 +1418,9 @@ impl Service {
     }
 
     /// Re-asks `unsure` answers on the escalation endpoint, about `state` as the primary endpoint saw it, so both
-    /// stored rows share a state hash and one label serves both. That needs a state limit on the escalation endpoint
-    /// at least as large as the primary's, because a smaller one trims `state` again. Fails open: an error, a missed
+    /// stored rows share a state hash and one label serves both. That needs the escalation endpoint's state limit to
+    /// equal the primary's or exceed it by at least 3, because a trimmed state is up to 3 characters over its limit
+    /// and anything less trims it again. Fails open: an error, a missed
     /// deadline or a spent budget keeps the primary answer.
     async fn escalate(
         &self,
@@ -1459,7 +1464,7 @@ impl Service {
         let escalated = match within(
             pass.deadline,
             self.judge(state, pass.spec, &asked, name, pass.remember),
-            || self.backend_error(name, backend::BackendError(pass.passed.clone())),
+            || self.backend_error(name, BackendError(pass.passed.clone())),
         )
         .await
         {
@@ -1490,7 +1495,7 @@ impl Service {
             judgment.decision.escalated = true;
             judgment
                 .fresh
-                .splice(0..0, std::mem::take(&mut judgments[index].fresh));
+                .splice(0..0, mem::take(&mut judgments[index].fresh));
             judgments[index] = judgment;
         }
     }
@@ -1566,7 +1571,7 @@ impl Service {
             .collect();
         let rows: Vec<NewDecision> = judgments
             .iter_mut()
-            .flat_map(|judgment| std::mem::take(&mut judgment.fresh))
+            .flat_map(|judgment| mem::take(&mut judgment.fresh))
             .collect();
         let ids = if rows.is_empty() {
             Vec::new()
@@ -1579,8 +1584,6 @@ impl Service {
             .into_iter()
             .zip(counts)
             .map(|(mut judgment, count)| {
-                // An escalated judgment stores the primary's row, then its own, so the last row is the returned
-                // decision. A cached decision keeps the id of the row that it came from.
                 if let Some(id) = ids.by_ref().take(count).last()
                     && !judgment.decision.cached
                 {

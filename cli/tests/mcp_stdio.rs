@@ -100,3 +100,27 @@ async fn binary_stdio_lists_tools_and_preserves_fail_open_errors() {
         check_client(client, !dead && status == 200 && probability < 1.0).await;
     }
 }
+
+#[test]
+fn a_database_that_cannot_open_names_its_path() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let database_path = file.path().join("db.sqlite");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_8ball"))
+        .arg("mcp")
+        .arg("--db")
+        .arg(&database_path)
+        .args([
+            "--config-toml",
+            "default='d3'\n[endpoints.d3]\nurl='http://127.0.0.1:9'",
+        ])
+        .env_remove("EIGHTBALL_CONFIG")
+        .env_remove("EIGHTBALL_CONFIG_TOML")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
+    assert!(
+        stderr.contains(&database_path.display().to_string()),
+        "{stderr}"
+    );
+}

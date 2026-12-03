@@ -47,13 +47,18 @@ async fn backend_failure_is_502() {
 #[tokio::test]
 async fn empty_questions_is_400() {
     let (url, _mock, _dir) = app().await;
-    let response = Client::new()
-        .post(format!("{url}/v1/ask"))
-        .json(&json!({"state":"hi","questions":[]}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 400);
+    for body in [
+        json!({"state":"hi","questions":[]}),
+        json!({"state":" \n","questions":[{"id":"q","type":"noul","instructions":"Greeting?"}]}),
+    ] {
+        let response = Client::new()
+            .post(format!("{url}/v1/ask"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "{body}");
+    }
 }
 #[tokio::test]
 async fn healthz_is_ok() {

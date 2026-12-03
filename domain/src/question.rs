@@ -38,7 +38,7 @@ pub struct NoulCriteria {
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-pub struct QuestionError(pub String);
+pub struct QuestionError(String);
 
 impl Kind {
     #[must_use]

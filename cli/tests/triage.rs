@@ -101,7 +101,8 @@ async fn triage(url: &str, body: &Value) -> reqwest::Response {
         .await
         .unwrap()
 }
-async fn cli_triage(args: &[&str], items: &[u8]) -> std::process::Output {
+/// `8ball triage` with `items` on stdin, whatever its exit code.
+async fn cli_triage_output(args: &[&str], items: &[u8]) -> std::process::Output {
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_8ball"))
         .arg("triage")
         .args(args)
@@ -111,7 +112,11 @@ async fn cli_triage(args: &[&str], items: &[u8]) -> std::process::Output {
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(items).await.unwrap();
-    let output = child.wait_with_output().await.unwrap();
+
+    child.wait_with_output().await.unwrap()
+}
+async fn cli_triage(args: &[&str], items: &[u8]) -> std::process::Output {
+    let output = cli_triage_output(args, items).await;
     assert!(
         output.status.success(),
         "{}",
@@ -463,4 +468,36 @@ async fn cli_supports_named_spec_and_context_file() {
     let state: Value = serde_json::from_str(body["state"].as_str().unwrap()).unwrap();
     assert_eq!(state["context"], "uses kopiur");
     assert!(body["questions"].get("relevant").is_some());
+}
+
+#[tokio::test]
+async fn zero_top_k_is_rejected() {
+    let (url, model, _embedding, _dir) = app(Some(true)).await;
+    let mut body = request(&json!(["one", "two"]));
+    body["top_k"] = json!(0);
+    assert_eq!(triage(&url, &body).await.status(), 400);
+    assert_eq!(requests(&model).await.len(), 0);
+}
+
+#[tokio::test]
+async fn prefilter_ranks_contextual_items_by_the_item_alone() {
+    let (url, _model, _embedding, _dir) = app(Some(true)).await;
+    let mut body = request(&json!(["one", "two", "three", "four"]));
+    body["context"] = json!("c");
+    body["top_k"] = json!(2);
+    let response: TriageResponse = triage(&url, &body).await.json().await.unwrap();
+    assert_eq!(indices(&response.kept), [2, 3]);
+    assert_eq!(response.prefiltered, [0, 1]);
+}
+
+#[tokio::test]
+async fn cli_rejects_stdin_that_is_not_a_json_array() {
+    let output = cli_triage_output(
+        &["Is this relevant?", "--url", "http://127.0.0.1:9"],
+        br#"{"items":[]}"#,
+    )
+    .await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
+    assert!(stderr.contains("JSON array"), "{stderr}");
 }

@@ -39,8 +39,8 @@ impl Embedder {
             if !status.is_success() {
                 return Err(crate::http_error(status, &text, ""));
             }
-            let mut response: Value =
-                serde_json::from_str(&text).map_err(|e| BackendError(e.to_string()))?;
+            let mut response: Value = serde_json::from_str(&text)
+                .map_err(|e| crate::http_error(status, &text, &format!("; not JSON: {e}")))?;
             let data = response
                 .get_mut("data")
                 .and_then(Value::as_array_mut)
