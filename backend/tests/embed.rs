@@ -13,17 +13,6 @@ fn embedder(mock: &MockServer) -> Embedder {
         None,
     )
 }
-/// An embedder mock that answers every call with this `data`.
-async fn answering(data: Value) -> MockServer {
-    let mock = MockServer::start().await;
-    Mock::given(matchers::method("POST"))
-        .and(matchers::path("/v1/embeddings"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":data})))
-        .mount(&mock)
-        .await;
-
-    mock
-}
 #[tokio::test]
 async fn ten_texts_use_two_ordered_batches() {
     let mock = MockServer::start().await;
@@ -58,28 +47,20 @@ async fn ten_texts_use_two_ordered_batches() {
 }
 #[tokio::test]
 async fn shuffled_indices_restore_order() {
-    let mock =
-        answering(json!([{"index":1,"embedding":[0.0,1.0]},{"index":0,"embedding":[1.0,0.0]}]))
-            .await;
+    let mock = MockServer::start().await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/embeddings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"data":[{"index":1,"embedding":[0.0,1.0]},{"index":0,"embedding":[1.0,0.0]}]}),
+        ))
+        .mount(&mock)
+        .await;
     let vectors = embedder(&mock)
         .embed(&["a".into(), "b".into()])
         .await
         .unwrap();
     assert!(embed::cosine(&vectors[0], &[1.0, 0.0]) > 0.999);
     assert!(embed::cosine(&vectors[1], &[0.0, 1.0]) > 0.999);
-}
-#[tokio::test]
-async fn mixed_dimensions_rejected() {
-    let mock =
-        answering(json!([{"index":0,"embedding":[1.0,0.0]},{"index":1,"embedding":[1.0]}])).await;
-    assert!(
-        embedder(&mock)
-            .embed(&["a".into(), "b".into()])
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("embedder returned mixed dimensions")
-    );
 }
 #[test]
 fn cosine_similarity() {
@@ -88,42 +69,36 @@ fn cosine_similarity() {
     assert!(embed::cosine(&[0.0, 0.0], &[1.0, 0.0]).abs() < f32::EPSILON);
 }
 #[tokio::test]
-async fn missing_or_duplicate_indices_are_errors() {
-    for data in [
-        json!([{"index":0,"embedding":[1.0]}]),
-        json!([{"index":0,"embedding":[1.0]},{"index":0,"embedding":[2.0]}]),
-    ] {
-        let mock = answering(data).await;
-        assert!(
-            embedder(&mock)
-                .embed(&["a".into(), "b".into()])
-                .await
-                .is_err()
-        );
-    }
-}
-
-#[tokio::test]
 async fn malformed_embedding_responses_return_errors() {
     for (body, error) in [
         (json!([]), "embedder returned no data"),
         (json!(42), "embedder returned no data"),
         (json!({"data":[null]}), "embedder returned invalid index"),
         (json!({"data":[{"index":0}]}), "invalid type: null"),
+        (
+            json!({"data":[{"index":0,"embedding":[1.0,0.0]},{"index":1,"embedding":[1.0]}]}),
+            "embedder returned mixed dimensions",
+        ),
+        (
+            json!({"data":[{"index":0,"embedding":[1.0]}]}),
+            "embedder returned missing index",
+        ),
+        (
+            json!({"data":[{"index":0,"embedding":[1.0]},{"index":0,"embedding":[2.0]}]}),
+            "embedder returned duplicate index",
+        ),
     ] {
         let mock = MockServer::start().await;
         Mock::given(matchers::method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
             .mount(&mock)
             .await;
-        assert!(
-            embedder(&mock)
-                .embed(&["a".into()])
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains(error)
-        );
+        let message = embedder(&mock)
+            .embed(&["a".into(), "b".into()])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains(error), "{body}: {message}");
     }
 }
 #[tokio::test]

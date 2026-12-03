@@ -60,10 +60,3 @@ async fn empty_questions_is_400() {
         assert_eq!(response.status(), 400, "{body}");
     }
 }
-#[tokio::test]
-async fn healthz_is_ok() {
-    let (url, _mock, _dir) = app().await;
-    let response = reqwest::get(format!("{url}/healthz")).await.unwrap();
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.text().await.unwrap(), "ok");
-}

@@ -23,28 +23,25 @@ fn example(probabilities: f64, label: &str) -> Example {
 }
 
 #[test]
-fn choice_confidence_readme() {
-    assert!(
-        (verdict::confidence(&choice(&["a", "b", "c"]), &[0.9998, 0.0001, 0.0001]) - 0.9997).abs()
-            < 1e-3
-    );
-}
-#[test]
-fn score_confidence_readme() {
-    assert!(
-        (verdict::confidence(
-            &Kind::Score {
-                criteria: vec![String::new(); 4]
-            },
-            &[0.0023, 0.116, 0.6753, 0.2064],
-        ) - 0.673)
-            .abs()
-            < 1e-3
-    );
-}
-#[test]
-fn uniform_is_zero() {
-    assert!(verdict::confidence(&noul(), &[0.5, 0.5]).abs() < f64::EPSILON);
+fn confidence_values() {
+    let score = Kind::Score {
+        criteria: vec![String::new(); 4],
+    };
+    for (kind, probabilities, expected) in [
+        (
+            choice(&["a", "b", "c"]),
+            &[0.9998, 0.0001, 0.0001][..],
+            0.9997,
+        ),
+        (score, &[0.0023, 0.116, 0.6753, 0.2064], 0.673),
+        (noul(), &[0.5, 0.5], 0.0),
+    ] {
+        let confidence = verdict::confidence(&kind, probabilities);
+        assert!(
+            (confidence - expected).abs() < 1e-9,
+            "{kind:?}: {confidence}"
+        );
+    }
 }
 #[test]
 fn noul_default_bands() {
