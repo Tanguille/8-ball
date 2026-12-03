@@ -18,8 +18,9 @@ if [ ! -e /dev/dri ] || { command -v lspci >/dev/null && ! lspci | grep -iE "$gp
   export COMPOSE_FILE=compose.yaml:compose.cpu.yaml EIGHTBALL_DEV_NGL="${EIGHTBALL_DEV_NGL:-0}"
 fi
 mkdir -p "$HOME/.cache/8ball-models"
-# CI restores the cache of an older compose.yaml, so delete the models that this one no longer names.
-if [ "${1:-status}" = up ] || [ "${1:-status}" = bench ]; then
+# CI restores the cache of an older compose.yaml, so delete the models that this one no longer names. Only in CI:
+# a local cache can hold models that you placed there yourself, such as the deployed d3.
+if [ -n "${CI:-}" ] && { [ "${1:-status}" = up ] || [ "${1:-status}" = bench ]; }; then
   for file in "$HOME"/.cache/8ball-models/*; do
     [ -f "$file" ] || continue
     grep -qF "/cache/$(basename "${file%.etag}" .lock)\"" compose.yaml || rm -f "$file"
