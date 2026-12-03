@@ -34,7 +34,7 @@ A spec is a named question in the configuration. The state is the text to judge.
 | 1 | With `--exit-code`, the noul verdict is `no`. |
 | 2 | The argument parser rejected the arguments. |
 | 3 | With `--exit-code`, the verdict is `unsure`. |
-| 4 | Any other error, for example an unreachable server. For `doctor`, the default endpoint failed. For `evaluate`, a case failed. |
+| 4 | Any other error, for example an unreachable server. For `doctor`, the default endpoint failed. For `evaluate`, a case failed. It still prints the report. |
 
 `observe` exits 0 after input, model, and write errors. Its JSON reports them.
 
