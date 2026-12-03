@@ -93,7 +93,7 @@ examples/code-search.sh "reject a request with a wrong API key" 'api_key|bearer|
 ```json
 {"verdict":"match","file":"service/src/http.rs","lines":"4-58","confidence":0.96}
 {"verdict":"match","file":"service/src/http.rs","lines":"128-182","confidence":0.98}
-{"verdict":"check","file":"service/src/lib.rs","lines":"370-402","confidence":0.02}
+{"verdict":"check","file":"service/src/lib.rs","lines":"382-423","confidence":0.64}
 ```
 
 Lines 128 to 182 check the bearer key. Read blocks marked `check` yourself because 8-ball returned `unsure` for those blocks. The script prints `3 blocks: 2 match, 1 check, 0 no` to standard error. This run took 0.9 seconds with an empty database.
