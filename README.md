@@ -80,7 +80,7 @@ If you use a shared server, set `EIGHTBALL_URL` and `EIGHTBALL_API_KEY`. Then ru
 | [Examples](docs/examples.md) | JSON output, choice and score questions, exit codes, code search |
 | [Benchmark](docs/benchmark.md) | Accuracy, speed, and how to run the same tests |
 | [CLI](docs/cli.md) | Commands, flags, exit codes |
-| [HTTP and MCP API](docs/http-api.md) | Routes, authentication, MCP tools |
+| [HTTP and MCP API](docs/http-api.md) | Routes, authentication, MCP tools, decision fields |
 | [Configuration](docs/configuration.md) | Model servers, saved questions, and environment variables |
 | [Calibration and learning](docs/calibration.md) | Use known answers to improve decisions |
 | [MCP clients](docs/mcp-clients.md) | Claude Code, Codex, Cursor, qwen-code, OpenCode |

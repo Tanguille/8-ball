@@ -174,11 +174,7 @@ async fn main() -> Result<()> {
     }
     let mut page = text.clone();
     report(&mut text, &methods, &runs, &[])?;
-    if excluded.is_empty() {
-        page.clone_from(&text);
-    } else {
-        report(&mut page, &methods, &runs, &excluded)?;
-    }
+    report(&mut page, &methods, &runs, &excluded)?;
     // A baseline error comes after the tables are printed and the page is written, so the run still reports.
     // The result comes from the full comparison, so a regression of an excluded method still fails the run.
     let ok = args.baseline.as_ref().map_or(Ok(true), |path| {
@@ -505,15 +501,7 @@ fn read_rows(
 fn evaluate(url: &str, spec: &str, endpoint: &str, lines: &str) -> Result<Vec<Value>> {
     let mut child = eightball()?
         .env("EIGHTBALL_URL", url)
-        .args([
-            "evaluate",
-            "--spec",
-            spec,
-            "--endpoint",
-            endpoint,
-            "--timeout-ms",
-            "120000",
-        ])
+        .args(["evaluate", "--spec", spec, "--endpoint", endpoint])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

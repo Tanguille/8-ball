@@ -77,8 +77,8 @@ pub async fn serve(service: Arc<Service>, api_key: Option<&str>) -> String {
     url
 }
 
-/// A systemone mock that answers noul by state (`no-*` 0.03, `maybe-*` 0.5, else 0.97, `slow-*` after 5 s) and
-/// choices with their first option. State `fail` gets a 500.
+/// A systemone mock that answers noul by state (`no-*` 0.03, `maybe-*` 0.5, else 0.97, `slow-*` after 5 s),
+/// choices with their first option, and scores with level N for state `level-N` (else 0). State `fail` gets a 500.
 pub async fn systemone() -> MockServer {
     let mock = MockServer::start().await;
     wiremock::Mock::given(matchers::method("POST"))
@@ -101,19 +101,33 @@ pub async fn systemone() -> MockServer {
                 .unwrap()
                 .iter()
                 .map(|(id, question)| {
-                    let answer = if question["type"] == "choice" {
-                        let probabilities: Map<String, Value> = question["criteria"]
-                            .as_object()
-                            .unwrap()
-                            .keys()
-                            .enumerate()
-                            .map(|(i, name)| {
-                                (name.clone(), json!(if i == 0 { 0.99 } else { 0.01 }))
-                            })
-                            .collect();
-                        json!({"type":"choice","probabilities":probabilities})
-                    } else {
-                        json!({"type":"noul","noul":noul})
+                    let answer = match question["type"].as_str().unwrap() {
+                        "choice" => {
+                            let probabilities: Map<String, Value> = question["criteria"]
+                                .as_object()
+                                .unwrap()
+                                .keys()
+                                .enumerate()
+                                .map(|(i, name)| {
+                                    (name.clone(), json!(if i == 0 { 0.99 } else { 0.01 }))
+                                })
+                                .collect();
+                            json!({"type":"choice","probabilities":probabilities})
+                        }
+                        // The backend normalizes the sum, so most of the mass on the level is enough.
+                        "score" => {
+                            let level = state
+                                .strip_prefix("level-")
+                                .map_or(0, |level| level.parse().unwrap());
+                            let levels = question["criteria"].as_array().unwrap().len();
+                            let probabilities: Map<String, Value> = (0..levels)
+                                .map(|i| {
+                                    (i.to_string(), json!(if i == level { 0.97 } else { 0.015 }))
+                                })
+                                .collect();
+                            json!({"type":"score","probabilities":probabilities})
+                        }
+                        _ => json!({"type":"noul","noul":noul}),
                     };
 
                     (id.clone(), answer)

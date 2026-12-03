@@ -160,3 +160,30 @@ async fn unknown_spec_missing_filter_and_zero_limit_are_rejected() {
         "{zero}"
     );
 }
+
+#[tokio::test]
+async fn decisions_of_a_spec_removed_from_the_config_are_listed_by_hash() {
+    let (service, store, mock, _dir) =
+        common::d3("[specs.greeting]\ntype='noul'\ninstructions='Greeting?'").await;
+    common::ask(&service, json!({"spec":"greeting","state":"hi"})).await;
+    let hash = service
+        .questions(QuestionsRequest::default())
+        .await
+        .unwrap()
+        .questions
+        .remove(0)
+        .question_hash;
+    let config = toml::from_str(&common::config(&mock.uri(), "")).unwrap();
+    let service = Service::new(config, store);
+    let response = service
+        .decisions(DecisionsRequest {
+            spec: Some("greeting".into()),
+            question: Some(hash),
+            ..DecisionsRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(response.decisions.len(), 1);
+    assert!(!response.labelable);
+    assert_eq!(response.question.unwrap()["instructions"], "Greeting?");
+}

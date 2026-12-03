@@ -135,4 +135,5 @@ async fn keyless_server_rejects_other_hosts() {
         .await
         .unwrap();
     assert_eq!(health.status(), 200);
+    assert_eq!(health.text().await.unwrap(), "ok");
 }

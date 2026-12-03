@@ -22,13 +22,11 @@ The CLI equivalent is:
 8ball triage --spec gitops-investigate --context-file inventory.txt < candidates.json
 ```
 
-Each model state is the JSON object `{"context": ..., "item": ...}`. Instructions stay in the reviewed question or spec. The cache identity includes the complete serialized state, so a change to the context produces a different cached decision. 8-ball stores the context with the decision and retains it under the existing database policy. Without context, the state format and truncation behavior do not change.
+Instructions stay in the reviewed spec. Supply compact, current evidence. Do not silently remove details to make an assertion pass.
 
-For contextual requests, each serialized context and item pair must fit the endpoint's `max_state_chars` ([configuration](configuration.md)). If one pair does not fit, 8-ball rejects the whole batch before any judgment. Supply compact, current evidence. Do not silently remove details to make an assertion pass.
+[Decisions](http-api.md#decisions) explains how 8-ball judges `context`. [MCP tools](http-api.md#mcp-tools) lists the response fields, and [CLI](cli.md) explains how `8ball triage` splits more than 64 items.
 
-[HTTP API](http-api.md#mcp-tools) lists the response fields, and [CLI](cli.md) explains how `8ball triage` splits more than 64 items.
-
-Do not interpret a prefiltered item as a confident rejection. Items with identical serialized state share one decision, and each keeps its own index. 8-ball preserves the JSON object key order in contextual and context-free requests, so reordered objects stay distinct model inputs. This pilot never sets `top_k`, because you must judge every candidate to measure missed candidates.
+Do not interpret a prefiltered item as a confident rejection. Items with identical serialized state share one decision, and each keeps its own index. This pilot never sets `top_k`, because you must judge every candidate to measure missed candidates.
 
 ## Observe without filtering
 
@@ -69,7 +67,7 @@ umask 077
 # Repeat with another configured endpoint against the same reviewed holdout.
 ```
 
-`evaluate` makes sure that the complete dataset is valid before it sends requests. It replays one item per request through `/v1/triage` and writes one JSON report with per-case observations. It never sends expected labels to the server and never calls label or calibrate. It sends `"learn": false`, so remembered labels and exploration do not change the verdicts. Normal triage persistence still saves unlabeled decisions and can reuse cached answers.
+`evaluate` makes sure that the complete dataset is valid before it sends requests. It replays one item per request through `/v1/triage` and writes one JSON report with per-case observations. It never sends expected labels to the server and never calls label or calibrate. It sends `"learn": false` and `"escalate": false`, so remembered labels, exploration, and escalation do not change the verdicts. The report measures only the chosen endpoint. Normal triage persistence still saves unlabeled decisions and can reuse cached answers.
 
 Save the configuration and the `doctor` output with the experiment to identify model, spec, and calibration changes. The report does not repeat raw fixture text. Keep the original dataset beside the report.
 

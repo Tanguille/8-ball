@@ -1,8 +1,10 @@
 #[path = "../../service/tests/utils/common.rs"]
 mod common;
 
+/// `extra` goes after the endpoint tables.
 async fn service(
     default: &str,
+    extra: &str,
 ) -> (
     std::sync::Arc<service::Service>,
     wiremock::MockServer,
@@ -12,7 +14,7 @@ async fn service(
     let config: domain::config::Config =
         toml::from_str(
             &format!(
-                "default='{default}'\n[endpoints.healthy]\nurl='{}'\nkind='systemone'\n[endpoints.dead]\nurl='http://127.0.0.1:9'",
+                "default='{default}'\n[endpoints.healthy]\nurl='{}'\nkind='systemone'\n[endpoints.dead]\nurl='http://127.0.0.1:9'\n{extra}",
                 mock.uri(),
             ),
         )
@@ -23,7 +25,7 @@ async fn service(
 }
 #[tokio::test]
 async fn reports_healthy_probe_and_dead_error() {
-    let (service, _mock, _dir) = service("healthy").await;
+    let (service, _mock, _dir) = service("healthy", "").await;
     let report = service.doctor().await;
     let healthy = report
         .endpoints
@@ -44,7 +46,7 @@ async fn reports_healthy_probe_and_dead_error() {
 #[tokio::test]
 async fn cli_exit_depends_on_default_endpoint() {
     for (default, want) in [("healthy", 0), ("dead", 4)] {
-        let (service, _mock, _dir) = service(default).await;
+        let (service, _mock, _dir) = service(default, "").await;
         let url = common::serve(service, None).await;
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_8ball"))
             .args(["doctor", "--url", &url])
@@ -60,4 +62,19 @@ async fn cli_exit_depends_on_default_endpoint() {
         let body: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(body["endpoints"].as_array().unwrap().len(), 2);
     }
+}
+#[tokio::test]
+async fn a_dead_endpoint_counts_one_backend_error() {
+    let (service, _mock, _dir) = service(
+        "healthy",
+        "[specs.greeting]\ntype='noul'\ninstructions='Greeting?'\nendpoint='dead'",
+    )
+    .await;
+    let report = service.doctor().await;
+    assert!(report.specs[0]["error"].is_string());
+    let metrics = service.metrics();
+    assert!(
+        metrics.contains("eightball_backend_errors_total{endpoint=\"dead\"} 1\n"),
+        "{metrics}"
+    );
 }

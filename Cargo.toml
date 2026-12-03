@@ -40,8 +40,9 @@ rmcp = "3.12.1"
 # The version rmcp re-exports, so JsonSchema stays one trait across crates.
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
-# JSON keeps key order everywhere: states and questions hash their serialized text.
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+# JSON keeps key order everywhere: states and questions hash their serialized text. Floats read back bit-identical, so
+# stored bands and probabilities do not move by one ULP.
+serde_json = { version = "1.0.154", features = ["float_roundtrip", "preserve_order"] }
 sha2 = "0.11.2"
 sqlx = { version = "0.9.1", default-features = false }
 tempfile = "3.27.0"

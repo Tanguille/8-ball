@@ -83,7 +83,13 @@ async fn first_detection_fails_while_the_server_is_down_or_loading() {
         .local_addr()
         .unwrap();
     let config = common::config(&format!("http://{closed}"), "kind='systemone'");
-    assert!(Endpoint::new("d3", &config, None).info().await.is_err());
+    // The message keeps the cause, which reqwest's own message leaves out.
+    let error = Endpoint::new("d3", &config, None)
+        .info()
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("refused"), "{error}");
     let server = MockServer::start().await;
     // llama.cpp answers 503 on /props while it loads the model, and a proxy answers 502 while llama.cpp restarts.
     for status in [502, 503, 200] {

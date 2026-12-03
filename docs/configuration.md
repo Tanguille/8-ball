@@ -17,7 +17,7 @@ concurrency = 1                 # optional: max parallel requests. Omitted = /pr
 model = "qwen-3.8-fast"         # optional: sent as "model". Required for kind logprob.
 api_key_env = "TYPESAFE_KEY"    # optional: NAME of an env var whose value is sent as "Authorization: Bearer <value>"
 max_state_chars = 2000          # optional: at least 2. Default 2000 for systemone, decisions and rerank, no limit for logprob
-timeout_secs = 20               # optional: seconds per HTTP attempt once it has a slot (a retry gets its own); waiting for a slot is not counted
+timeout_secs = 20               # optional (default 20): seconds per HTTP attempt once it has a slot (a retry gets its own); waiting for a slot is not counted
 extra_body = { reasoning_effort = "none" }   # optional: merged into logprob request JSON
 # reasoning_tokens = 256        # optional: logprob only, instead of turning thinking off. Tokens the model may think before it answers. Unset or 0 asks for one token.
 requests_per_minute = 30        # optional: space requests evenly, for a hosted provider's rate limit; must be positive
@@ -30,7 +30,7 @@ model = "embeddinggemma-2"
 type = "noul"
 instructions = "Is this message a greeting?"
 # criteria = { true = "it greets", false = "it does not" }    # noul: optional
-# criteria = { billing = "", shipping = "Parcels" }          # choice: required, ≥2 options, order kept, "" = no description, "unsure" is reserved
+# criteria = { billing = "", shipping = "Parcels" }          # choice: required, ≥2 options (≤26 for logprob), order kept, "" = no description, "unsure" is reserved
 # criteria = ["can wait", "today", "now"]                    # score: required, 2..=10 levels, lowest first
 # endpoint = "d3"                                            # optional, else `default`
 
@@ -48,7 +48,7 @@ The `decisions` backend sends System One questions and `model` to a hosted `/v1/
 
 If the first detection fails to connect, times out, or gets 502 or 503 from `/props`, the request fails. The next request tries again. If a later check fails, 8-ball keeps the known model.
 
-8-ball retries a request once after a 502 or 503 response. It also retries a 429 response if `Retry-After` is a number of seconds that is at most 10. A `Retry-After` date is not retried. It waits at least 1 second before the 429 retry.
+8-ball retries a request once after a 502 or 503 response. It also retries a 429 response once if `Retry-After` is missing or is a number of seconds that is at most 10. A `Retry-After` date is not retried. It waits at least 1 second before the 429 retry.
 
 A reranker scores how well input text matches the topic of a question. The `rerank` backend only supports yes-or-no questions (`noul`). It returns `unsure` until you [calibrate](calibration.md) the question.
 
@@ -65,9 +65,9 @@ per_minute = 30                 # optional (default 30): model re-asks per minut
 escalate = false                # optional: keep this spec's `unsure` answers
 ```
 
-When `[escalation]` exists, 8-ball re-asks every `unsure` answer on the escalation endpoint before it returns. A request's `escalate` field wins, then the spec's `escalate`, else escalation is on. Without `[escalation]`, it is always off. A remembered answer does not escalate. The escalation endpoint judges the same trimmed state that the default endpoint saw. Set its `max_state_chars` to at least the default endpoint's limit. A smaller limit trims the state again, so one label can no longer serve both endpoints.
+When `[escalation]` exists, 8-ball re-asks every `unsure` answer on the escalation endpoint before it returns. A request's `escalate` field wins, then the spec's `escalate`, else escalation is on. Without `[escalation]`, it is always off. A remembered answer does not escalate. The escalation endpoint judges the same trimmed state that the default endpoint saw. Set its `max_state_chars` to the default endpoint's limit, or at least 3 higher. Other limits trim the state again, so one label can no longer serve both endpoints.
 
-An escalation that fails, times out, or goes over `per_minute` keeps the `unsure` answer and logs a warning. The request deadlines also bound it; see [Decisions](http-api.md#decisions).
+An escalation over `per_minute` keeps the `unsure` answer. So does an escalation that fails or times out, and it logs a warning. `eightball_escalations_total` counts all three. The request deadlines also bound an escalation; see [Decisions](http-api.md#decisions).
 
 The escalation endpoint is usually a chat model with `kind = "logprob"`. If the model can turn thinking off, do that. If it cannot, set `reasoning_tokens`: see [Thinking chat models](#thinking-chat-models).
 
@@ -77,7 +77,7 @@ A flag takes priority over its environment variable.
 
 | Variable | Flag | Purpose |
 | --- | --- | --- |
-| `EIGHTBALL_CONFIG` | `--config` | Configuration path for `serve`, `mcp`, and `config check` |
+| `EIGHTBALL_CONFIG` | `--config` | Configuration path for `serve` and `mcp`. For `config check`, it is the default `<path>`. |
 | `EIGHTBALL_CONFIG_TOML` | `--config-toml` | TOML text for `serve` and `mcp`. Leave `EIGHTBALL_CONFIG` unset when you use this variable. |
 | `EIGHTBALL_LISTEN` | `--listen` | `serve` listen address (default `127.0.0.1:8080`, image default `0.0.0.0:8080`) |
 | `EIGHTBALL_DB` | `--db` | SQLite path for `serve` and `mcp` (default `$XDG_STATE_HOME/8ball/8ball.db`, otherwise `$HOME/.local/state/8ball/8ball.db`) |

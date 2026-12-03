@@ -77,39 +77,23 @@ async fn a_hosted_catalog_detects_decisions_and_chat_models() {
 }
 
 #[tokio::test]
-async fn a_long_429_fails_at_once() {
-    let server = MockServer::start().await;
-    decisions(
-        &server,
-        ResponseTemplate::new(429).insert_header("Retry-After", "3600"),
-    )
-    .await;
-    let endpoint = decisions_endpoint(&server, "");
-    let error = endpoint
-        .ask("hi", &[question()])
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("429"), "{error}");
-    assert_eq!(posts(&server).await.len(), 1);
-}
-
-#[tokio::test]
-async fn a_429_with_a_date_fails_at_once() {
-    let server = MockServer::start().await;
-    decisions(
-        &server,
-        ResponseTemplate::new(429).insert_header("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT"),
-    )
-    .await;
-    let endpoint = decisions_endpoint(&server, "");
-    let error = endpoint
-        .ask("hi", &[question()])
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("429"), "{error}");
-    assert_eq!(posts(&server).await.len(), 1);
+async fn a_long_429_or_one_with_a_date_fails_at_once() {
+    for retry_after in ["3600", "Wed, 21 Oct 2026 07:28:00 GMT"] {
+        let server = MockServer::start().await;
+        decisions(
+            &server,
+            ResponseTemplate::new(429).insert_header("Retry-After", retry_after),
+        )
+        .await;
+        let endpoint = decisions_endpoint(&server, "");
+        let error = endpoint
+            .ask("hi", &[question()])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("429"), "{retry_after}: {error}");
+        assert_eq!(posts(&server).await.len(), 1, "{retry_after}");
+    }
 }
 
 #[tokio::test]

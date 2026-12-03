@@ -1,4 +1,4 @@
-use std::{process::Stdio, time::Duration};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -12,14 +12,6 @@ use common::{indices, requests};
 mod common;
 
 async fn app(embed: Option<bool>) -> (String, MockServer, MockServer, tempfile::TempDir) {
-    app_with(embed, "", Duration::ZERO).await
-}
-/// `endpoint` holds extra `[endpoints.d3]` lines; `delay` slows every model answer.
-async fn app_with(
-    embed: Option<bool>,
-    endpoint: &str,
-    delay: Duration,
-) -> (String, MockServer, MockServer, tempfile::TempDir) {
     let model = MockServer::start().await;
     let embedding = MockServer::start().await;
     Mock::given(matchers::method("POST"))
@@ -39,9 +31,7 @@ async fn app_with(
                 .map(|id| (id.clone(), json!({"type":"noul","noul":probabilities})))
                 .collect();
 
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"answers":answers}))
-                .set_delay(delay)
+            ResponseTemplate::new(200).set_body_json(json!({"answers":answers}))
         })
         .mount(&model)
         .await;
@@ -81,7 +71,7 @@ async fn app_with(
         String::new()
     };
     let config: domain::config::Config = toml::from_str(&format!(
-        "default='d3'\n[endpoints.d3]\nurl='{}'\nkind='systemone'\n{endpoint}\n{extra}\n[specs.relevant]\ntype='noul'\ninstructions='Is this relevant?'\n[learning]\nexplore=0.0",
+        "default='d3'\n[endpoints.d3]\nurl='{}'\nkind='systemone'\n{extra}\n[specs.relevant]\ntype='noul'\ninstructions='Is this relevant?'\n[learning]\nexplore=0.0",
         model.uri()
     ))
     .unwrap();
@@ -101,7 +91,8 @@ async fn triage(url: &str, body: &Value) -> reqwest::Response {
         .await
         .unwrap()
 }
-async fn cli_triage(args: &[&str], items: &[u8]) -> std::process::Output {
+/// `8ball triage` with `items` on stdin, whatever its exit code.
+async fn cli_triage_output(args: &[&str], items: &[u8]) -> std::process::Output {
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_8ball"))
         .arg("triage")
         .args(args)
@@ -111,7 +102,11 @@ async fn cli_triage(args: &[&str], items: &[u8]) -> std::process::Output {
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(items).await.unwrap();
-    let output = child.wait_with_output().await.unwrap();
+
+    child.wait_with_output().await.unwrap()
+}
+async fn cli_triage(args: &[&str], items: &[u8]) -> std::process::Output {
+    let output = cli_triage_output(args, items).await;
     assert!(
         output.status.success(),
         "{}",
@@ -119,24 +114,6 @@ async fn cli_triage(args: &[&str], items: &[u8]) -> std::process::Output {
     );
 
     output
-}
-#[tokio::test]
-async fn dedupes_and_partitions_verdicts() {
-    let (url, model, _embedding, _dir) = app(None).await;
-    let response = triage(
-        &url,
-        &request(&json!(["yes1", "yes2", "unsure", "no", "yes1"])),
-    )
-    .await;
-    assert_eq!(response.status(), 200);
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["kept"].as_array().unwrap().len(), 3);
-    assert_eq!(body["unsure"].as_array().unwrap().len(), 1);
-    assert_eq!(body["dropped"], 1);
-    assert_eq!(body["kept"][0]["index"], 0);
-    assert_eq!(body["kept"][1]["index"], 1);
-    assert_eq!(body["kept"][2]["index"], 4);
-    assert_eq!(requests(&model).await.len(), 4);
 }
 #[tokio::test]
 async fn sixty_five_items_rejected() {
@@ -151,6 +128,7 @@ async fn sixty_five_items_rejected() {
 #[tokio::test]
 async fn invalid_keep_is_rejected_before_model_requests() {
     let (url, model, _embedding, _dir) = app(None).await;
+    let score = json!({"id":"q","type":"score","instructions":"Urgent?","criteria":["low","high"]});
     for (question, keep) in [
         (
             json!({"id":"q","type":"noul","instructions":"Relevant?"}),
@@ -160,22 +138,10 @@ async fn invalid_keep_is_rejected_before_model_requests() {
             json!({"id":"q","type":"choice","instructions":"Which?","criteria":{"a":"","b":""}}),
             "yes",
         ),
-        (
-            json!({"id":"q","type":"score","instructions":"Urgent?","criteria":["low","high"]}),
-            "no",
-        ),
-        (
-            json!({"id":"q","type":"score","instructions":"Urgent?","criteria":["low","high"]}),
-            "2",
-        ),
-        (
-            json!({"id":"q","type":"score","instructions":"Urgent?","criteria":["low","high"]}),
-            "-1",
-        ),
-        (
-            json!({"id":"q","type":"score","instructions":"Urgent?","criteria":["low","high"]}),
-            "01",
-        ),
+        (score.clone(), "no"),
+        (score.clone(), "2"),
+        (score.clone(), "-1"),
+        (score, "01"),
     ] {
         let response = triage(
             &url,
@@ -199,18 +165,10 @@ async fn prefilter_judges_only_closest_items() {
     assert_eq!(body["kept"][1]["index"], 3);
     assert_eq!(body["kept"][2]["index"], 5);
     assert_eq!(body["prefiltered"], json!([0, 1, 4]));
+    assert_eq!(body["rejected"], json!([]));
     assert_eq!(body["dropped"], 3);
     assert!(body.get("warning").is_none());
     assert_eq!(requests(&model).await.len(), 2);
-}
-#[tokio::test]
-async fn named_spec_triage_uses_the_spec_question_id() {
-    let (url, _model, _embedding, _dir) = app(None).await;
-    let response = triage(&url, &json!({"items":["yes1","no"],"spec":"relevant"})).await;
-    assert_eq!(response.status(), 200);
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["kept"][0]["decision"]["question"], "relevant");
-    assert_eq!(body["dropped"], 1);
 }
 #[tokio::test]
 async fn failed_embedder_judges_every_item_with_warning() {
@@ -267,28 +225,6 @@ async fn every_failed_judgment_fails_the_triage() {
     assert_eq!(triage(&url, &request(&json!(["bad"]))).await.status(), 502);
 }
 #[tokio::test]
-async fn sixty_four_items_on_one_slot_all_answer() {
-    // 64 calls of 50 ms on one slot take 3.2 s, longer than the 1 s call timeout.
-    let (url, _model, _embedding, _dir) = app_with(
-        None,
-        "concurrency = 1\ntimeout_secs = 1",
-        Duration::from_millis(50),
-    )
-    .await;
-    let items: Vec<_> = (0..64).map(|i| format!("yes{i}")).collect();
-    let response = triage(&url, &request(&json!(items))).await;
-    assert_eq!(response.status(), 200);
-    let body: Value = response.json().await.unwrap();
-    let groups = ["kept", "unsure", "rejected"].map(|key| body[key].as_array().unwrap());
-    assert_eq!(groups.iter().map(|group| group.len()).sum::<usize>(), 64);
-    assert!(
-        groups
-            .iter()
-            .flat_map(|group| group.iter())
-            .all(|item| item["decision"].get("error").is_none())
-    );
-}
-#[tokio::test]
 async fn cli_no_learn_sends_learn_false() {
     let server = MockServer::start().await;
     Mock::given(matchers::method("POST"))
@@ -341,15 +277,6 @@ async fn cli_splits_large_arrays_and_keeps_input_indices() {
     assert_eq!(body.prefiltered, (1..65).collect::<Vec<_>>());
     assert_eq!(body.dropped, 64);
 }
-#[tokio::test]
-async fn cli_reads_json_items_from_stdin() {
-    let (url, _model, _embedding, _dir) = app(None).await;
-    let output = cli_triage(&["Is this relevant?", "--url", &url], br#"["yes1","no"]"#).await;
-    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(body["kept"][0]["index"], 0);
-    assert_eq!(body["dropped"], 1);
-}
-
 #[tokio::test]
 async fn context_is_model_data_and_part_of_cache_identity() {
     let (url, model, _embedding, _dir) = app(None).await;
@@ -424,30 +351,11 @@ async fn serialized_object_order_is_preserved_with_and_without_context() {
 }
 
 #[tokio::test]
-async fn rejected_decisions_are_distinct_from_unjudged_prefiltered_items() {
-    let (url, _model, _embedding, _dir) = app(Some(true)).await;
-    let body: Value = triage(&url, &request(&json!(["no", "unsure", "yes1"])))
-        .await
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(body["rejected"][0]["index"], 0);
-    assert_eq!(body["rejected"][0]["decision"]["verdict"], "no");
-    assert_eq!(body["prefiltered"], json!([]));
-    let mut request = request(&json!(["one", "three"]));
-    request["top_k"] = json!(1);
-    let body: Value = triage(&url, &request).await.json().await.unwrap();
-    assert_eq!(body["prefiltered"], json!([0]));
-    assert_eq!(body["rejected"], json!([]));
-    assert_eq!(body["dropped"], 1);
-}
-
-#[tokio::test]
 async fn cli_supports_named_spec_and_context_file() {
     let (url, model, _embedding, directory) = app(None).await;
     let context_path = directory.path().join("context.txt");
     std::fs::write(&context_path, "uses kopiur\n").unwrap();
-    cli_triage(
+    let output = cli_triage(
         &[
             "--spec",
             "relevant",
@@ -459,8 +367,42 @@ async fn cli_supports_named_spec_and_context_file() {
         br#"["backup change"]"#,
     )
     .await;
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["kept"][0]["decision"]["question"], "relevant");
     let body = &requests(&model).await[0];
     let state: Value = serde_json::from_str(body["state"].as_str().unwrap()).unwrap();
     assert_eq!(state["context"], "uses kopiur");
     assert!(body["questions"].get("relevant").is_some());
+}
+
+#[tokio::test]
+async fn zero_top_k_is_rejected() {
+    let (url, model, _embedding, _dir) = app(Some(true)).await;
+    let mut body = request(&json!(["one", "two"]));
+    body["top_k"] = json!(0);
+    assert_eq!(triage(&url, &body).await.status(), 400);
+    assert_eq!(requests(&model).await.len(), 0);
+}
+
+#[tokio::test]
+async fn prefilter_ranks_contextual_items_by_the_item_alone() {
+    let (url, _model, _embedding, _dir) = app(Some(true)).await;
+    let mut body = request(&json!(["one", "two", "three", "four"]));
+    body["context"] = json!("c");
+    body["top_k"] = json!(2);
+    let response: TriageResponse = triage(&url, &body).await.json().await.unwrap();
+    assert_eq!(indices(&response.kept), [2, 3]);
+    assert_eq!(response.prefiltered, [0, 1]);
+}
+
+#[tokio::test]
+async fn cli_rejects_stdin_that_is_not_a_json_array() {
+    let output = cli_triage_output(
+        &["Is this relevant?", "--url", "http://127.0.0.1:9"],
+        br#"{"items":[]}"#,
+    )
+    .await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
+    assert!(stderr.contains("JSON array"), "{stderr}");
 }

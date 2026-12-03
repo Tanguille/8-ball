@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use reqwest::Client;
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
@@ -22,13 +22,16 @@ use service::{MAX_TRIAGE_ITEMS, Service, TriageResponse};
 
 mod evaluate;
 
-/// The observe and evaluate deadline: the server's triage deadline plus a margin for endpoint info and saving.
+/// The observe and evaluate deadline: the server's triage deadline plus a margin for endpoint info and saving. They set
+/// it, not `Remote::client`, so that calibrate is not limited by it.
 const DECISION_TIMEOUT_MS: u64 = service::TRIAGE_DEADLINE.as_secs() * 1000 + 30_000;
 
 #[derive(Parser)]
 #[command(
     name = "8ball",
-    version,
+    version = option_env!("EIGHTBALL_VERSION")
+        .filter(|version| !version.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION")),
     about = "Cheap typed judgments from small decision models"
 )]
 struct Cli {
@@ -205,7 +208,10 @@ impl ConfigArgs {
             Some(text) => Config::parse(&text, "EIGHTBALL_CONFIG_TOML")?,
             None => Config::load(&self.config.unwrap_or_else(config::default_config_path))?,
         };
-        let store = store::Store::open(&self.db.unwrap_or_else(config::default_db_path)).await?;
+        let db = self.db.unwrap_or_else(config::default_db_path);
+        let store = store::Store::open(&db)
+            .await
+            .with_context(|| format!("cannot open {}", db.display()))?;
         let pruned = store.prune(config.retention_days).await?;
         info!("pruned {pruned} old decisions");
 
@@ -262,7 +268,7 @@ enum Command {
     Decisions {
         #[arg(long, required_unless_present = "question")]
         spec: Option<String>,
-        /// Question hash from `8ball questions`; with --spec, an older spec version.
+        /// Question hash from `8ball questions`; with --spec, an older spec version or a spec removed from the config.
         #[arg(long)]
         question: Option<String>,
         #[arg(long)]
@@ -429,8 +435,10 @@ fn make_question(
     levels: Vec<String>,
 ) -> Question {
     let kind = match kind {
-        QuestionKind::Noul => Kind::Noul { criteria: None },
-        QuestionKind::Choice => Kind::Choice {
+        QuestionKind::Noul if options.is_empty() && levels.is_empty() => {
+            Kind::Noul { criteria: None }
+        }
+        QuestionKind::Choice if levels.is_empty() => Kind::Choice {
             criteria: options
                 .into_iter()
                 .map(|text| {
@@ -439,7 +447,13 @@ fn make_question(
                 })
                 .collect(),
         },
-        QuestionKind::Score => Kind::Score { criteria: levels },
+        QuestionKind::Score if options.is_empty() => Kind::Score { criteria: levels },
+        _ => Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--option needs a choice question and --level a score question",
+            )
+            .exit(),
     };
 
     Question {
@@ -536,7 +550,8 @@ async fn triage(args: TriageArgs) -> Result<i32> {
     let context = args.context_file.as_deref().map(read).transpose()?;
     let context = context.as_deref().map(|text| text.trim_end_matches('\n'));
     let items: Vec<Value> =
-        serde_json::from_str(&stdin("a JSON array from stdin; end with Ctrl-D")?)?;
+        serde_json::from_str(&stdin("a JSON array from stdin; end with Ctrl-D")?)
+            .context("stdin must be a JSON array of items")?;
     let mut body = json!({
         "context":context, "spec":args.spec, "question":question, "keep":args.keep,
         "top_k":args.top_k, "endpoint":args.endpoint, "learn":!args.no_learn
@@ -596,7 +611,6 @@ fn merge(
 }
 
 async fn evaluate(mut args: EvaluateArgs) -> Result<i32> {
-    // Set here, not in Remote::client, so that calibrate is not limited by it.
     args.remote.timeout_ms.get_or_insert(DECISION_TIMEOUT_MS);
     let cases = evaluate::parse(&stdin("JSONL cases from stdin; end with Ctrl-D")?)?;
     let client = args.remote.client()?;
@@ -607,7 +621,7 @@ async fn evaluate(mut args: EvaluateArgs) -> Result<i32> {
             .remote
             .send(client.post(args.remote.at("/v1/triage")).json(
                 &json!({"spec":args.spec,"endpoint":args.endpoint,"keep":args.keep,
-                "items":[case.item],"context":case.context,"learn":false}),
+                "items":[case.item],"context":case.context,"learn":false,"escalate":false}),
             ))
             .await
             .and_then(|body| Ok(serde_json::from_value::<TriageResponse>(body)?))
@@ -626,7 +640,6 @@ async fn evaluate(mut args: EvaluateArgs) -> Result<i32> {
 }
 
 async fn observe(mut args: ObserveArgs) -> Result<i32> {
-    // Set here, not in Remote::client, so that calibrate is not limited by it.
     args.remote.timeout_ms.get_or_insert(DECISION_TIMEOUT_MS);
     let mut context = json!({"mode":"observe"});
     let snapshot = (|| -> Result<Value> {

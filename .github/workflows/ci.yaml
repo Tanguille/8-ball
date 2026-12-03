@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 name: CI
 
-# Every PR and main push runs the checks from docs/development.md.
+# Every PR and main push runs the cargo and live checks from docs/development.md.
 on:
   pull_request:
   push:
@@ -37,29 +37,34 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
     outputs:
-      docs_or_lint_only: ${{ steps.diff.outputs.docs_or_lint_only }}
+      no_model_change: ${{ steps.diff.outputs.no_model_change }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
+      # Compare the PR merge commit with its first parent, the base branch. base.sha can be missing from the shallow
+      # clone on a re-run; HEAD^ is always fetched. A failed diff keeps the model checks enabled.
       - id: diff
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        # Compare the PR merge commit with its base. An unavailable diff keeps the model checks enabled.
         run: |
-          if git diff --quiet --no-renames "$BASE_SHA" HEAD -- . \
+          if git diff --quiet --no-renames HEAD^ HEAD -- . \
             ':(exclude,glob)**/*.md' \
             ':(exclude,literal).mise.toml' \
-            ':(exclude,literal).github/workflows/lint.yaml'; then
-            echo "docs_or_lint_only=true" >> "$GITHUB_OUTPUT"
+            ':(exclude,literal).github/workflows/lint.yaml' \
+            ':(exclude,literal).github/workflows/image.yaml' \
+            ':(exclude,literal).github/workflows/bench-hosted.yaml' \
+            ':(exclude,glob)charts/**' \
+            ':(exclude,literal).renovaterc.json5' \
+            ':(exclude,literal).kritika.yaml' \
+            ':(exclude,glob).agents/**'; then
+            echo "no_model_change=true" >> "$GITHUB_OUTPUT"
           fi
 
   # The live tests and the benchmark use the pinned dev models on the runner's CPU (dev/models.sh falls back to CPU
   # without a real GPU). They run as two jobs on two runners, so CI waits for the slower one instead of both.
   live:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_or_lint_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.no_model_change != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -89,7 +94,7 @@ jobs:
 
   bench:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_or_lint_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.no_model_change != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:

@@ -101,23 +101,24 @@ fn fit_respects_char_boundaries() {
     assert_eq!(backend::fit("hello", None), "hello");
 }
 #[tokio::test]
-async fn http_400_is_error_with_body() {
-    let server = MockServer::start().await;
-    mount(
-        &server,
-        ResponseTemplate::new(400).set_body_json(json!({"error":"too long"})),
-    )
-    .await;
-    let endpoint = Endpoint::new("d3", &endpoint_config(&server.uri()), None);
-    let error = endpoint
-        .ask("hi", &[question()])
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("400") && error.contains("too long"),
-        "{error}"
-    );
+async fn http_error_or_non_json_body_keeps_status_and_body() {
+    for (status, body, want) in [
+        (400, r#"{"error":"too long"}"#, "too long"),
+        (200, "<html>login</html>", "login"),
+    ] {
+        let server = MockServer::start().await;
+        mount(&server, ResponseTemplate::new(status).set_body_string(body)).await;
+        let endpoint = Endpoint::new("d3", &endpoint_config(&server.uri()), None);
+        let error = endpoint
+            .ask("hi", &[question()])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&status.to_string()) && error.contains(want),
+            "{error}"
+        );
+    }
 }
 #[tokio::test]
 async fn http_501_is_not_decision_model() {

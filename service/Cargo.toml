@@ -28,7 +28,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }
-sqlx = { workspace = true, features = ["runtime-tokio", "sqlite-bundled"] }
+sqlx = { workspace = true }
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }

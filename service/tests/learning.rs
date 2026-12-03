@@ -1,4 +1,4 @@
-use serde_json::{Value, json};
+use serde_json::json;
 use wiremock::MockServer;
 
 use domain::verdict;
@@ -290,7 +290,9 @@ async fn triage_lists_duplicates_under_their_first_decision() {
     .await;
     assert_eq!(indices(&response.kept), [0, 2]);
     assert_eq!(indices(&response.rejected), [1, 4]);
+    assert_eq!(response.rejected[0].decision.verdict, "no");
     assert_eq!(indices(&response.unsure), [3]);
+    assert!(response.prefiltered.is_empty());
     assert_eq!(response.dropped, 2);
     assert_eq!(response.kept[0].decision.id, response.kept[1].decision.id);
     assert_eq!(requests(&app.mock).await.len(), 3);
@@ -298,32 +300,7 @@ async fn triage_lists_duplicates_under_their_first_decision() {
 
 #[tokio::test]
 async fn a_score_keep_is_a_minimum_level() {
-    let mock = MockServer::start().await;
-    wiremock::Mock::given(wiremock::matchers::method("POST"))
-        .respond_with(|request: &wiremock::Request| {
-            let body: Value = serde_json::from_slice(&request.body).unwrap();
-            let level: usize = body["state"].as_str().unwrap()[6..].parse().unwrap();
-            let probabilities: serde_json::Map<String, Value> = (0..3)
-                .map(|i| (i.to_string(), json!(if i == level { 0.97 } else { 0.015 })))
-                .collect();
-            let answers: serde_json::Map<String, Value> = body["questions"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(|id| {
-                    (
-                        id.clone(),
-                        json!({"type":"score","probabilities":probabilities}),
-                    )
-                })
-                .collect();
-
-            wiremock::ResponseTemplate::new(200).set_body_json(json!({"answers":answers}))
-        })
-        .mount(&mock)
-        .await;
-    let config = toml::from_str(&common::config(&mock.uri(), "[learning]\nexplore = 0.0")).unwrap();
-    let (service, _store, _directory) = common::service(config).await;
+    let app = fixture("explore = 0.0").await;
     let question =
         json!({"id":"q","type":"score","instructions":"Urgent?","criteria":["low","mid","high"]});
     for (keep, kept, rejected) in [
@@ -331,11 +308,11 @@ async fn a_score_keep_is_a_minimum_level() {
         ("1", vec![1, 2], vec![0]),
         ("2", vec![2], vec![0, 1]),
     ] {
-        let request = serde_json::from_value(
+        let response = common::triage(
+            &app.service,
             json!({"question":question,"keep":keep,"items":["level-0","level-1","level-2"]}),
         )
-        .unwrap();
-        let response = service.triage(request).await.unwrap();
+        .await;
         assert_eq!(indices(&response.kept), kept, "keep {keep}");
         assert_eq!(indices(&response.rejected), rejected, "keep {keep}");
     }

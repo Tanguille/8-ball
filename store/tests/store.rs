@@ -481,3 +481,43 @@ async fn shipped_migrations_keep_their_checksums() {
         "a migration changed after it shipped"
     );
 }
+#[tokio::test]
+async fn calibration_floats_read_back_bit_identical() {
+    let (_directory, _, store) = opened().await;
+    // xorshift values in [0, 1), which use every mantissa bit.
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        f64::from_bits(0x3FF0_0000_0000_0000 | (seed >> 12)) - 1.0
+    };
+    let mut values = vec![51.248_178_375_505_404];
+    values.extend((0..2000).map(|_| next()));
+    for pair in values.chunks(2) {
+        let bands = Bands::Noul {
+            yes_at: pair[0],
+            no_at: pair[pair.len() - 1],
+        };
+        store
+            .put_calibration("cid", None, &bands, &report())
+            .await
+            .unwrap();
+        let (stored, _) = store.calibration("cid", None).await.unwrap().unwrap();
+        let (
+            Bands::Noul { yes_at, no_at },
+            Bands::Noul {
+                yes_at: want_yes,
+                no_at: want_no,
+            },
+        ) = (stored, bands)
+        else {
+            panic!("noul bands")
+        };
+        assert_eq!(
+            (yes_at.to_bits(), no_at.to_bits()),
+            (want_yes.to_bits(), want_no.to_bits()),
+            "{pair:?}"
+        );
+    }
+}

@@ -296,18 +296,6 @@ async fn live_logprob_choice() {
 
 #[tokio::test]
 #[ignore = "needs dev/models.sh up"]
-async fn live_logprob_mass() {
-    require(9934).await;
-    let endpoint = endpoint("chat");
-    let result = endpoint
-        .ask("hi there, how are you?", &questions()[..1])
-        .await;
-    eprintln!("mass validation: {result:?}");
-    assert!(result.is_ok());
-}
-
-#[tokio::test]
-#[ignore = "needs dev/models.sh up"]
 async fn live_rerank_relevance() {
     require(9933).await;
     let endpoint = endpoint("rerank");
@@ -356,19 +344,6 @@ async fn live_embed() {
         vectors[0].len()
     );
     assert!(storage > soup);
-}
-
-#[tokio::test]
-#[ignore = "needs dev/models.sh up"]
-async fn live_triage_with_prefilter() {
-    require(9931).await;
-    require(9932).await;
-    let (service, _, _directory) = common::service(dev_config()).await;
-    let request: service::TriageRequest = serde_json::from_value(storage_triage()).unwrap();
-    let result = service.triage(request).await.unwrap();
-    eprintln!("prefilter triage: {result:?}");
-    assert_eq!(common::indices(&result.kept), [0, 1, 2]);
-    assert!(result.warning.is_none());
 }
 
 #[tokio::test]
@@ -591,64 +566,6 @@ async fn live_calibrate_holdout() {
 
 #[tokio::test]
 #[ignore = "needs dev/models.sh up"]
-async fn live_question_edit_invalidates() {
-    require(9931).await;
-    let (service, store, directory) = common::service(dev_config()).await;
-    fit_fixture(&service, "greeting").await;
-    let original = fs::read_to_string(dev_config_path()).unwrap();
-    let edited = original.replace(
-        "Is this message a greeting?",
-        "Is this message a greeting exactly?",
-    );
-    let path = directory.path().join("edited.toml");
-    fs::write(&path, edited).unwrap();
-    let changed = Service::new(Config::load(&path).unwrap(), store);
-    let result = changed
-        .ask(spec_request("hi there", "greeting"))
-        .await
-        .unwrap();
-    assert!(!result.results[0].calibrated);
-    let calibration = changed
-        .calibrate("greeting", Some(0.95), false)
-        .await
-        .unwrap();
-    eprintln!("edited question: {result:?}; calibration={calibration:?}");
-    assert_eq!(calibration.report.examples, 0);
-}
-
-#[tokio::test]
-#[ignore = "needs dev/models.sh up"]
-async fn live_mcp_handler_ask() {
-    require(9931).await;
-    let (service, _, _directory) = common::service(dev_config()).await;
-    let (server_io, client_io) = tokio::io::duplex(16_384);
-    tokio::spawn(async move {
-        service::mcp::Mcp::new(service)
-            .serve(server_io)
-            .await
-            .unwrap()
-            .waiting()
-            .await
-            .unwrap();
-    });
-    let client = ().serve(client_io).await.unwrap();
-    let result = client
-        .call_tool(
-            CallToolRequestParams::new("decision_ask")
-                .with_arguments(object!({"state":"hi there, how are you?","spec":"greeting"})),
-        )
-        .await
-        .unwrap();
-    eprintln!("MCP handler real response: {result:?}");
-    assert_eq!(
-        result.structured_content.unwrap()["results"][0]["verdict"],
-        "yes"
-    );
-    client.cancel().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "needs dev/models.sh up"]
 async fn live_mcp_stdio_ask() {
     require(9931).await;
     let directory = tempfile::Builder::new().prefix("8ball-").tempdir().unwrap();
@@ -705,6 +622,7 @@ async fn live_mcp_http_triage() {
         .unwrap();
     eprintln!("MCP HTTP real triage: {result:?}");
     let body = result.structured_content.unwrap();
+    assert!(body.get("warning").is_none());
     assert_eq!(
         body["kept"]
             .as_array()

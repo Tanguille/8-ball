@@ -149,10 +149,7 @@ async fn invalid_logprobs_are_rejected_even_for_non_labels() {
 fn entry(token: &str, probability: f64) -> Value {
     json!({"token":token,"logprob":0.0,"top_logprobs":[{"token":token,"logprob":probability.ln()},{"token":"no","logprob":(1.0 - probability).ln()}]})
 }
-async fn reasoning_endpoint(content: Vec<Value>, finish_reason: &str) -> (Endpoint, MockServer) {
-    reasoning_endpoint_with_usage(content, finish_reason, Value::Null).await
-}
-async fn reasoning_endpoint_with_usage(
+async fn reasoning_endpoint(
     content: Vec<Value>,
     finish_reason: &str,
     usage: Value,
@@ -173,7 +170,7 @@ async fn reasoning_endpoint_with_usage(
 }
 #[tokio::test]
 async fn reasoning_budget_sets_max_tokens() {
-    let (endpoint, mock) = reasoning_endpoint(vec![entry("yes", 0.9)], "stop").await;
+    let (endpoint, mock) = reasoning_endpoint(vec![entry("yes", 0.9)], "stop", Value::Null).await;
     endpoint.ask("hi", &[question("noul")]).await.unwrap();
     let body: Value = serde_json::from_slice(&posts(&mock).await[0].body).unwrap();
     assert_eq!(body["max_tokens"], 132);
@@ -190,6 +187,7 @@ async fn answer_after_the_end_of_thinking_marker_is_scored() {
             entry("yes", 0.8),
         ],
         "stop",
+        Value::Null,
     )
     .await;
     let probabilities = endpoint.ask("hi", &[question("noul")]).await.unwrap();
@@ -207,19 +205,22 @@ async fn reasoning_count_marks_the_end_of_thinking_without_a_marker() {
             entry("yes", 0.8),
         ]
     };
-    let (endpoint, _mock) = reasoning_endpoint_with_usage(content(), "stop", usage(4)).await;
+    let (endpoint, _mock) = reasoning_endpoint(content(), "stop", usage(4)).await;
     let probabilities = endpoint.ask("hi", &[question("noul")]).await.unwrap();
     assert!((probabilities[0][0] - 0.8).abs() < 1e-9);
     // A count that does not match the content (the server leaves the thinking out of it) is ignored.
-    let (endpoint, _mock) =
-        reasoning_endpoint_with_usage(vec![entry("yes", 0.8)], "stop", usage(4)).await;
+    let (endpoint, _mock) = reasoning_endpoint(vec![entry("yes", 0.8)], "stop", usage(4)).await;
     let probabilities = endpoint.ask("hi", &[question("noul")]).await.unwrap();
     assert!((probabilities[0][0] - 0.8).abs() < 1e-9);
 }
 #[tokio::test]
 async fn content_only_logprobs_skip_whitespace_without_a_marker() {
-    let (endpoint, _mock) =
-        reasoning_endpoint(vec![entry("\n", 1.0), entry("yes", 0.8)], "stop").await;
+    let (endpoint, _mock) = reasoning_endpoint(
+        vec![entry("\n", 1.0), entry("yes", 0.8)],
+        "stop",
+        Value::Null,
+    )
+    .await;
     let probabilities = endpoint.ask("hi", &[question("noul")]).await.unwrap();
     assert!((probabilities[0][0] - 0.8).abs() < 1e-9);
 }
@@ -237,7 +238,7 @@ async fn exhausted_reasoning_budget_errors() {
     ] {
         // Radiance counts all but the last token of a cut-off thought as reasoning; that must not count as an end.
         let usage = json!({"completion_tokens":content.len(),"completion_tokens_details":{"reasoning_tokens":content.len().saturating_sub(1)}});
-        let (endpoint, _mock) = reasoning_endpoint_with_usage(content, "length", usage).await;
+        let (endpoint, _mock) = reasoning_endpoint(content, "length", usage).await;
         let error = endpoint
             .ask("hi", &[question("noul")])
             .await
