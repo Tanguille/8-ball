@@ -16,7 +16,6 @@ on:
       - Cargo.toml
       - Cargo.lock
       - store/migrations/**
-      - dev/**
       - .github/workflows/bench-hosted.yaml
   schedule:
     - cron: "23 3 * * 1-6" # 27b, every night but Sunday
@@ -50,14 +49,16 @@ jobs:
     timeout-minutes: 330
     outputs:
       skipped: ${{ steps.endpoints.outputs.skipped || steps.bench.outputs.skipped }}
+    # HOSTED_API_KEY is set only on the steps that use it, so build scripts and third-party actions never see it.
     env:
-      HOSTED_API_KEY: ${{ secrets.HOSTED_API_KEY }}
       HOSTED_URL: ${{ vars.HOSTED_URL }}
       # Our own joke model and router ids (they contain a slash) cannot answer a decision question. The variable replaces this.
       HOSTED_SKIP: ${{ vars.HOSTED_SKIP || '^8ball$|/' }}
       ACCEPT: ${{ inputs.accept == true }}
     steps:
       - name: Check the key
+        env:
+          HOSTED_API_KEY: ${{ secrets.HOSTED_API_KEY }}
         run: |
           if [ -z "$HOSTED_API_KEY" ] || [ -z "$HOSTED_URL" ]; then
             echo "::error::Add the HOSTED_API_KEY secret and the HOSTED_URL variable (Settings > Secrets and variables > Actions)."
@@ -83,6 +84,8 @@ jobs:
       # with a warning instead of failing, and the later steps (baseline save, publish) follow the skip.
       - name: Hosted endpoints
         id: endpoints
+        env:
+          HOSTED_API_KEY: ${{ secrets.HOSTED_API_KEY }}
         run: |
           # A green skip is easy to miss, so the job summary says why too.
           skip() {
@@ -124,6 +127,9 @@ jobs:
       - name: Benchmark
         id: bench
         if: env.SKIP != 'true'
+        # The 8ball server that bench starts reads the key through api_key_env in hosted.toml.
+        env:
+          HOSTED_API_KEY: ${{ secrets.HOSTED_API_KEY }}
         run: |
           # The default shell has no pipefail: without it, the status of tee would hide a bench failure.
           set -o pipefail
@@ -138,12 +144,12 @@ jobs:
             args+=(--baseline baseline/summary.json)
           fi
           # A provider that is down fails the doctor probe within seconds, before any request counts: retry twice,
-          # then skip. Any other failure (error limit, regression) is real and keeps failing the run.
+          # then skip. Any other failure (error limit, regression, a d3 probe failure) is real and keeps failing the run.
           for attempt in 1 2 3; do
             status=0
             target/release/bench "${args[@]}" 2> bench.err | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
             cat bench.err >&2
-            if [ "$status" = 0 ] || [ "$MODE" = matrix ] || ! grep -q 'failed its doctor probe' bench.err; then break; fi
+            if [ "$status" = 0 ] || [ "$MODE" = matrix ] || ! grep -q 'endpoint hosted-[^ ]* failed its doctor probe' bench.err; then break; fi
             if [ "$attempt" = 3 ]; then
               echo "::warning::The provider failed its doctor probe three times; skipping the hosted benchmark."
               echo "**Hosted benchmark skipped:** the provider failed its doctor probe three times." >> "$GITHUB_STEP_SUMMARY"
