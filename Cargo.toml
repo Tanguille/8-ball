@@ -19,6 +19,9 @@ assert_is_empty = "allow"
 # Internal crates only: per-function error and panic docs add nothing.
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+# False positive since rmcp 3.14: it flags a `RunningService` that `cancel(self)`
+# or `waiting(self)` already consumes, and asks for a `drop` that cannot compile.
+significant_drop_tightening = "allow"
 
 [workspace.dependencies]
 backend = { path = "backend" }
