@@ -1,6 +1,6 @@
 # Lint and release tools for CI and local runs; Rust comes from rust-toolchain.toml.
 [tools]
-"aqua:ewhauser/shuck" = "0.2.12"
+"aqua:ewhauser/shuck" = "0.2.13"
 "aqua:mvdan/sh" = "3.15.0"
 "aqua:hadolint/hadolint" = "2.16.1"
 "aqua:zizmorcore/zizmor" = "1.33.1"
