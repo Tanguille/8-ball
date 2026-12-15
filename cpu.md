@@ -2,13 +2,13 @@
 
 All models ran on the CPU of the GitHub runner.
 
-Run on 2026-12-14, 8-ball commit 64bf489eae9e1359aab04d0d2ed7c28dae321ce2, [run](https://github.com/Tanguille/8-ball/actions/runs/49265974059).
+Run on 2026-12-15, 8-ball commit 18862b525ad84dd508cc977c0014867a88d6a0ff, [run](https://github.com/Tanguille/8-ball/actions/runs/49557867128).
 
 | Method | Decided | Wrong | Accuracy of decided | Correct of all | Correct vs d3 (95% CI) | Accuracy at 90% coverage | Mean time | Speed vs d3 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| d3 (vllm-d3-nano-Q8_0.gguf) | 90% | 10 | 98.2% | 88.8% | reference | 98.3% | 1205 ms | 1.0x |
-| rerank (bge-reranker-v2-m3-Q8_0.gguf) | 0% | 0 | - | 0.0% | -88.8 (-91.3 to -86.3) | 55.4% | 128 ms | 9.4x |
-| chat (Qwen3.5-0.8B-Q8_0.gguf) | 36% | 31 | 85.5% | 30.5% | -58.3 (-63.0 to -53.8) | 56.1% | 437 ms | 2.8x |
+| d3 (vllm-d3-nano-Q8_0.gguf) | 90% | 10 | 98.2% | 88.8% | reference | 98.3% | 1594 ms | 1.0x |
+| rerank (bge-reranker-v2-m3-Q8_0.gguf) | 0% | 0 | - | 0.0% | -88.8 (-91.3 to -86.3) | 55.4% | 163 ms | 9.8x |
+| chat (Qwen3.5-0.8B-Q8_0.gguf) | 36% | 31 | 85.5% | 30.5% | -58.3 (-63.0 to -53.8) | 56.1% | 576 ms | 2.8x |
 
 Per task, accuracy of decided (decided share):
 
@@ -18,7 +18,7 @@ Per task, accuracy of decided (decided share):
 | rerank (bge-reranker-v2-m3-Q8_0.gguf) | - (0%) | - (0%) | - (0%) |
 | chat (Qwen3.5-0.8B-Q8_0.gguf) | 90.5% (10%) | 77.0% (56%) | 96.2% (40%) |
 
-600 cases per method (yes/no: spam 100/100, positive 100/100, lost-card 100/100), 0 errors. Hardware: AMD EPYC 9V45 96-Core Processor, no GPU, CPU only.
+600 cases per method (yes/no: spam 100/100, positive 100/100, lost-card 100/100), 0 errors. Hardware: AMD EPYC 9V74 80-Core Processor, no GPU, CPU only.
 
 Compared with the baseline (decided, wrong):
 
