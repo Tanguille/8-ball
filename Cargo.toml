@@ -19,6 +19,9 @@ assert_is_empty = "allow"
 # Internal crates only: per-function error and panic docs add nothing.
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+# False positive since rmcp 3.14: it flags a `RunningService` that `cancel(self)`
+# or `waiting(self)` already consumes, and asks for a `drop` that cannot compile.
+significant_drop_tightening = "allow"
 
 [workspace.dependencies]
 backend = { path = "backend" }
@@ -36,7 +39,7 @@ indexmap = { version = "2.15.0", features = ["serde"] }
 parquet = { version = "60.2.0", default-features = false, features = ["snap"] }
 prometheus-client = "0.26.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
-rmcp = "3.13.0"
+rmcp = "3.14.0"
 # The version rmcp re-exports, so JsonSchema stays one trait across crates.
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
