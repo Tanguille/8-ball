@@ -44,6 +44,27 @@ async fn reports_healthy_probe_and_dead_error() {
     assert!(report.specs.is_empty());
 }
 #[tokio::test]
+async fn a_failing_rerank_endpoint_fails_its_probe() {
+    let rerank = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(501))
+        .mount(&rerank)
+        .await;
+    let (service, _mock, _dir) = service(
+        "healthy",
+        &format!("[endpoints.rerank]\nurl='{}'\nkind='rerank'", rerank.uri()),
+    )
+    .await;
+    let report = service.doctor().await;
+    let endpoint = report
+        .endpoints
+        .iter()
+        .find(|endpoint| endpoint.name == "rerank")
+        .unwrap();
+    assert!(endpoint.error.is_none());
+    assert!(endpoint.probe.as_ref().unwrap()["error"].is_string());
+}
+#[tokio::test]
 async fn cli_exit_depends_on_default_endpoint() {
     for (default, want) in [("healthy", 0), ("dead", 4)] {
         let (service, _mock, _dir) = service(default, "").await;

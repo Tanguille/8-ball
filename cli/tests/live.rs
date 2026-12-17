@@ -44,14 +44,6 @@ fn endpoint(name: &str) -> Endpoint {
     Endpoint::new(name, config, api_key(config.api_key_env.as_deref()))
 }
 
-/// Ten items where only the first three put storage or data at risk.
-fn storage_triage() -> serde_json::Value {
-    json!({"items":[
-        "The disk on /var is 98% full.","Ceph OSD down, PGs degraded.","Database backups failing; no recent recovery snapshot.",
-        "A recipe for tomato soup.","The football match ended in a draw.","Good morning everyone!","The concert starts at eight.","My parcel arrived today.","The library opens tomorrow.","Sunny weather for a picnic."
-    ],"question":{"id":"q","type":"noul","instructions":"Is storage or data at risk?"},"top_k":5})
-}
-
 fn questions() -> Vec<Question> {
     serde_json::from_value(json!([
         {"id":"greeting","type":"noul","instructions":"Is this message a greeting?"},
@@ -357,9 +349,7 @@ async fn live_doctor() {
     eprintln!("doctor: {report:?}");
     for endpoint in &report.endpoints {
         assert!(endpoint.error.is_none());
-        if let Some(probe) = &endpoint.probe {
-            assert!(probe["error"].is_null());
-        }
+        assert!(endpoint.probe.as_ref().unwrap()["error"].is_null());
     }
     let d3 = report
         .endpoints
@@ -566,21 +556,18 @@ async fn live_calibrate_holdout() {
 
 #[tokio::test]
 #[ignore = "needs dev/models.sh up"]
-async fn live_mcp_stdio_ask() {
+async fn live_mcp_http() {
     require(9931).await;
-    let directory = tempfile::Builder::new().prefix("8ball-").tempdir().unwrap();
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_8ball"));
-    command
-        .arg("mcp")
-        .arg("--config")
-        .arg(dev_config_path())
-        .arg("--db")
-        .arg(directory.path().join("db.sqlite"))
-        // Config variables from the developer's shell would conflict with --config.
-        .env_remove("EIGHTBALL_CONFIG")
-        .env_remove("EIGHTBALL_CONFIG_TOML")
-        .kill_on_drop(true);
-    let client = ().serve(rmcp::transport::TokioChildProcess::new(command).unwrap()).await.unwrap();
+    require(9932).await;
+    let config = dev_config_path();
+    let server = server::serve(&["--config", config.to_str().unwrap(), "--api-key", "k"]);
+    let transport = rmcp::transport::StreamableHttpClientTransport::from_config(
+        rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
+            format!("{}/mcp", server.url),
+        )
+        .auth_header("k"),
+    );
+    let client = ().serve(transport).await.unwrap();
     let tools = client.list_all_tools().await.unwrap();
     assert_eq!(tools.len(), 5);
     let info = client.peer_info().unwrap();
@@ -593,29 +580,16 @@ async fn live_mcp_stdio_ask() {
         )
         .await
         .unwrap();
-    eprintln!("MCP stdio real response: {result:?}");
+    eprintln!("MCP HTTP real response: {result:?}");
     assert_eq!(
         result.structured_content.unwrap()["results"][0]["verdict"],
         "yes"
     );
-    client.cancel().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "needs dev/models.sh up"]
-async fn live_mcp_http_triage() {
-    require(9931).await;
-    require(9932).await;
-    let config = dev_config_path();
-    let server = server::serve(&["--config", config.to_str().unwrap(), "--api-key", "k"]);
-    let transport = rmcp::transport::StreamableHttpClientTransport::from_config(
-        rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
-            format!("{}/mcp", server.url),
-        )
-        .auth_header("k"),
-    );
-    let client = ().serve(transport).await.unwrap();
-    let arguments = rmcp::model::object(storage_triage());
+    // Only the first three items put storage or data at risk.
+    let arguments = object!({"items":[
+        "The disk on /var is 98% full.","Ceph OSD down, PGs degraded.","Database backups failing; no recent recovery snapshot.",
+        "A recipe for tomato soup.","The football match ended in a draw.","Good morning everyone!","The concert starts at eight.","My parcel arrived today.","The library opens tomorrow.","Sunny weather for a picnic."
+    ],"question":{"id":"q","type":"noul","instructions":"Is storage or data at risk?"},"top_k":5});
     let result = client
         .call_tool(CallToolRequestParams::new("decision_triage").with_arguments(arguments))
         .await

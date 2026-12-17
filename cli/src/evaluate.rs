@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use service::{Decision, TriageResponse};
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Case {
     id: String,
@@ -41,7 +41,7 @@ pub fn parse(input: &str) -> Result<Vec<Case>, DatasetError> {
     Ok(cases)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct Observation {
     id: String,
     expected_keep: bool,
@@ -52,14 +52,12 @@ pub struct Observation {
 }
 
 impl Observation {
-    #[must_use]
     pub fn new(
         case: Case,
         elapsed: std::time::Duration,
         response: Result<TriageResponse, String>,
     ) -> Self {
-        let result = response.and_then(single_decision);
-        let (would_keep, decision, error) = match result {
+        let (would_keep, decision, error) = match response.and_then(single_decision) {
             Ok((keep, decision)) => (keep, Some(decision), None),
             Err(error) => (true, None, Some(error)),
         };
@@ -80,30 +78,19 @@ impl Observation {
 }
 
 fn single_decision(response: TriageResponse) -> Result<(bool, Decision), String> {
-    let rejected = !response.rejected.is_empty();
-    let unsure = !response.unsure.is_empty();
-    if response.kept.len() + response.unsure.len() + response.rejected.len() != 1
-        || !response.prefiltered.is_empty()
-        || response.dropped != usize::from(rejected)
-        || response.warning.is_some()
-    {
-        return Err("expected exactly one judged item without prefiltering".into());
-    }
-    let item = response
+    let would_keep = response.rejected.is_empty();
+    let mut items = response
         .kept
         .into_iter()
         .chain(response.unsure)
-        .chain(response.rejected)
-        .next()
-        .expect("one decision checked above");
-    if item.index != 0 || (item.decision.verdict == "unsure") != unsure {
-        return Err("inconsistent triage decision".into());
+        .chain(response.rejected);
+    match (items.next(), items.next()) {
+        (Some(item), None) => Ok((would_keep, item.decision)),
+        _ => Err("expected exactly one judged item".into()),
     }
-
-    Ok((!rejected, item.decision))
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct Latency {
     samples: usize,
     p50_ms: Option<f64>,
@@ -125,7 +112,7 @@ impl Latency {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct Report {
     total: u32,
     decided: u32,
@@ -145,7 +132,6 @@ pub struct Report {
 }
 
 impl Report {
-    #[must_use]
     pub fn from_observations(observations: &[Observation]) -> Self {
         let count = |predicate: fn(&Observation) -> bool| {
             u32::try_from(observations.iter().filter(|item| predicate(item)).count())

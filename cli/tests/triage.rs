@@ -12,29 +12,8 @@ use common::{indices, requests};
 mod common;
 
 async fn app(embed: Option<bool>) -> (String, MockServer, MockServer, tempfile::TempDir) {
-    let model = MockServer::start().await;
+    let model = common::systemone().await;
     let embedding = MockServer::start().await;
-    Mock::given(matchers::method("POST"))
-        .and(matchers::path("/v1/systemone"))
-        .respond_with(move |request: &Request| {
-            let body: Value = serde_json::from_slice(&request.body).unwrap();
-            let probabilities = match body["state"].as_str().unwrap() {
-                "bad" => return ResponseTemplate::new(500),
-                "no" => 0.01,
-                "unsure" => 0.5,
-                _ => 0.97,
-            };
-            let answers: serde_json::Map<String, Value> = body["questions"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(|id| (id.clone(), json!({"type":"noul","noul":probabilities})))
-                .collect();
-
-            ResponseTemplate::new(200).set_body_json(json!({"answers":answers}))
-        })
-        .mount(&model)
-        .await;
     if let Some(healthy) = embed {
         Mock::given(matchers::method("POST"))
             .and(matchers::path("/v1/embeddings"))
@@ -70,9 +49,11 @@ async fn app(embed: Option<bool>) -> (String, MockServer, MockServer, tempfile::
     } else {
         String::new()
     };
-    let config: domain::config::Config = toml::from_str(&format!(
-        "default='d3'\n[endpoints.d3]\nurl='{}'\nkind='systemone'\n{extra}\n[specs.relevant]\ntype='noul'\ninstructions='Is this relevant?'\n[learning]\nexplore=0.0",
-        model.uri()
+    let config = toml::from_str(&common::config(
+        &model.uri(),
+        &format!(
+            "{extra}\n[specs.relevant]\ntype='noul'\ninstructions='Is this relevant?'\n[learning]\nexplore=0.0"
+        ),
     ))
     .unwrap();
     let (service, _, directory) = common::service(config).await;
@@ -116,14 +97,19 @@ async fn cli_triage(args: &[&str], items: &[u8]) -> std::process::Output {
     output
 }
 #[tokio::test]
-async fn sixty_five_items_rejected() {
-    let (url, _model, _embedding, _dir) = app(None).await;
-    assert_eq!(
-        triage(&url, &request(&json!(vec!["item"; 65])))
-            .await
-            .status(),
-        400
-    );
+async fn bad_batches_are_rejected_before_model_requests() {
+    // Zero top_k gets an embedder, so only the top_k check can reject it.
+    for (embed, items, top_k) in [
+        (None, json!(vec!["item"; 65]), Value::Null),
+        (None, json!(["one", "two"]), json!(1)),
+        (Some(true), json!(["one", "two"]), json!(0)),
+    ] {
+        let (url, model, _embedding, _dir) = app(embed).await;
+        let mut body = request(&items);
+        body["top_k"] = top_k;
+        assert_eq!(triage(&url, &body).await.status(), 400, "{body}");
+        assert_eq!(requests(&model).await.len(), 0);
+    }
 }
 #[tokio::test]
 async fn invalid_keep_is_rejected_before_model_requests() {
@@ -188,16 +174,9 @@ async fn failed_embedder_judges_every_item_with_warning() {
     assert_eq!(requests(&model).await.len(), 4);
 }
 #[tokio::test]
-async fn top_k_requires_embedder() {
-    let (url, _model, _embedding, _dir) = app(None).await;
-    let mut body = request(&json!(["one", "two"]));
-    body["top_k"] = json!(1);
-    assert_eq!(triage(&url, &body).await.status(), 400);
-}
-#[tokio::test]
 async fn one_failed_judgment_fails_open_to_unsure() {
     let (url, _model, _embedding, _dir) = app(None).await;
-    let response = triage(&url, &request(&json!(["yes1", "bad"]))).await;
+    let response = triage(&url, &request(&json!(["yes1", "fail"]))).await;
     assert_eq!(response.status(), 200);
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["kept"][0]["index"], 0);
@@ -218,11 +197,8 @@ async fn one_failed_judgment_fails_open_to_unsure() {
             .unwrap()
             .starts_with("1 of 2 items failed and are unsure: ")
     );
-}
-#[tokio::test]
-async fn every_failed_judgment_fails_the_triage() {
-    let (url, _model, _embedding, _dir) = app(None).await;
-    assert_eq!(triage(&url, &request(&json!(["bad"]))).await.status(), 502);
+    // Failures are not stored, so the same item fails again, and a request where every item fails is a 502.
+    assert_eq!(triage(&url, &request(&json!(["fail"]))).await.status(), 502);
 }
 #[tokio::test]
 async fn cli_no_learn_sends_learn_false() {
@@ -244,9 +220,9 @@ async fn cli_no_learn_sends_learn_false() {
 async fn cli_splits_large_arrays_and_keeps_input_indices() {
     let (url, _model, _embedding, _dir) = app(Some(true)).await;
     let mut items: Vec<_> = (0..130).map(|i| format!("yes{i}")).collect();
-    items[65] = "no".into();
-    items[70] = "bad".into();
-    items[129] = "bad".into();
+    items[65] = "no-1".into();
+    items[70] = "fail".into();
+    items[129] = "fail".into();
     let items = json!(items).to_string();
     let output = cli_triage(&["Is this relevant?", "--url", &url], items.as_bytes()).await;
     let body: TriageResponse = serde_json::from_slice(&output.stdout).unwrap();
@@ -314,9 +290,16 @@ async fn context_is_model_data_and_part_of_cache_identity() {
 #[tokio::test]
 async fn oversized_contextual_batch_is_rejected_before_any_judgment() {
     let (url, model, embedding, _dir) = app(Some(true)).await;
-    for mut body in [
-        json!({"items":["short", "界".repeat(2001)],"spec":"relevant","context":"current inventory"}),
-        json!({"items":["first", "second"],"spec":"relevant","context":"界".repeat(2001)}),
+    // The longest state is the JSON `{"context":..,"item":..}`, 24 characters more than its two texts.
+    for (mut body, longest) in [
+        (
+            json!({"items":["short", "界".repeat(2001)],"spec":"relevant","context":"current inventory"}),
+            2042,
+        ),
+        (
+            json!({"items":["first", "second"],"spec":"relevant","context":"界".repeat(2001)}),
+            2031,
+        ),
     ] {
         for top_k in [Value::Null, json!(1)] {
             body["top_k"] = top_k;
@@ -325,7 +308,9 @@ async fn oversized_contextual_batch_is_rejected_before_any_judgment() {
             let error: Value = response.json().await.unwrap();
             assert_eq!(
                 error["error"],
-                "bad request: context and item exceed the endpoint state limit; shorten the evidence"
+                format!(
+                    "bad request: context and item are {longest} characters; endpoint d3 takes 2000; shorten the evidence"
+                )
             );
         }
     }
@@ -376,15 +361,6 @@ async fn cli_supports_named_spec_and_context_file() {
 }
 
 #[tokio::test]
-async fn zero_top_k_is_rejected() {
-    let (url, model, _embedding, _dir) = app(Some(true)).await;
-    let mut body = request(&json!(["one", "two"]));
-    body["top_k"] = json!(0);
-    assert_eq!(triage(&url, &body).await.status(), 400);
-    assert_eq!(requests(&model).await.len(), 0);
-}
-
-#[tokio::test]
 async fn prefilter_ranks_contextual_items_by_the_item_alone() {
     let (url, _model, _embedding, _dir) = app(Some(true)).await;
     let mut body = request(&json!(["one", "two", "three", "four"]));
@@ -404,5 +380,8 @@ async fn cli_rejects_stdin_that_is_not_a_json_array() {
     .await;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(4), "{stderr}");
-    assert!(stderr.contains("JSON array"), "{stderr}");
+    assert!(
+        stderr.starts_with("8ball:") && stderr.contains("JSON array"),
+        "{stderr}"
+    );
 }

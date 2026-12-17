@@ -1,16 +1,12 @@
 use std::{
-    fs,
-    io::{self, IsTerminal, Write},
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    io::{self, IsTerminal},
+    path::PathBuf,
     sync::Arc,
-    time::Instant,
 };
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use reqwest::Client;
-use rmcp::ServiceExt;
 use serde_json::{Value, json};
 use tracing::info;
 
@@ -22,8 +18,8 @@ use service::{MAX_TRIAGE_ITEMS, Service, TriageResponse};
 
 mod evaluate;
 
-/// The observe and evaluate deadline: the server's triage deadline plus a margin for endpoint info and saving. They set
-/// it, not `Remote::client`, so that calibrate is not limited by it.
+/// The evaluate deadline: the server's triage deadline plus a margin for endpoint info and saving. Evaluate sets it,
+/// not `Remote::client`, so that calibrate is not limited by it.
 const DECISION_TIMEOUT_MS: u64 = service::TRIAGE_DEADLINE.as_secs() * 1000 + 30_000;
 
 #[derive(Parser)]
@@ -91,8 +87,10 @@ struct TriageArgs {
     /// score level, repeatable, lowest first
     #[arg(long = "level")]
     levels: Vec<String>,
+    /// Verdict to keep: yes (default), no, an option name, or a minimum level index.
     #[arg(long)]
     keep: Option<String>,
+    /// Judge only the k items closest to the question, per group of 64; needs [embedder].
     #[arg(long)]
     top_k: Option<usize>,
     #[arg(long)]
@@ -110,23 +108,9 @@ struct EvaluateArgs {
     spec: String,
     #[arg(long)]
     endpoint: Option<String>,
+    /// Verdict to keep: yes (default), no, an option name, or a minimum level index.
     #[arg(long, default_value = "yes")]
     keep: String,
-    #[command(flatten)]
-    remote: Remote,
-}
-
-#[derive(Args)]
-struct ObserveArgs {
-    #[arg(long)]
-    spec: String,
-    #[arg(long)]
-    endpoint: Option<String>,
-    #[arg(long)]
-    input: PathBuf,
-    /// New private JSONL file; existing files are never overwritten.
-    #[arg(long)]
-    observations: PathBuf,
     #[command(flatten)]
     remote: Remote,
 }
@@ -134,7 +118,7 @@ struct ObserveArgs {
 /// Where the CLI client finds the `8ball serve` REST API.
 #[derive(Args)]
 struct Remote {
-    /// Total request deadline; defaults to the server's triage deadline plus 30 s for observe/evaluate, otherwise unset.
+    /// Total request deadline; defaults to the server's triage deadline plus 30 s for evaluate, otherwise unset.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     timeout_ms: Option<u64>,
     #[arg(long, env = "EIGHTBALL_URL", default_value = "http://127.0.0.1:8080")]
@@ -185,7 +169,7 @@ impl Remote {
     }
 }
 
-/// Where `serve` and `mcp` read their configuration and keep their database.
+/// Where `serve` reads its configuration and keeps its database.
 #[derive(Args)]
 struct ConfigArgs {
     #[arg(long, env = "EIGHTBALL_CONFIG")]
@@ -235,21 +219,14 @@ enum Command {
         )]
         api_key: Option<String>,
     },
-    /// Run MCP over stdin and stdout.
-    Mcp(ConfigArgs),
     /// Ask an ad-hoc question or a --spec (state from --state or stdin).
     Ask(AskArgs),
     /// Judge a JSON array from stdin.
     Triage(TriageArgs),
     /// Replay labelled JSONL cases from stdin without changing calibration.
     Evaluate(EvaluateArgs),
-    /// Record triage decisions and print every original candidate unfiltered.
-    Observe(ObserveArgs),
     /// Inspect endpoint detection and health.
-    Doctor {
-        #[command(flatten)]
-        remote: Remote,
-    },
+    Doctor(Remote),
     /// Label a saved decision (a current spec, or an ad-hoc question when `learning.ad_hoc` is on).
     Label {
         id: i64,
@@ -281,6 +258,7 @@ enum Command {
     /// Fit decision bands from labelled states.
     Calibrate {
         spec: String,
+        /// Precision target, 0.5 to 0.99 (default 0.95).
         #[arg(long)]
         precision: Option<f64>,
         #[arg(long)]
@@ -314,13 +292,10 @@ async fn main() {
                 .unwrap_or_else(|_| "info,rmcp=warn".into()),
         )
         .init();
-    let code = match run().await {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("8ball: {e:#}");
-            4
-        }
-    };
+    let code = run().await.unwrap_or_else(|e| {
+        eprintln!("8ball: {e:#}");
+        4
+    });
 
     std::process::exit(code);
 }
@@ -336,26 +311,19 @@ async fn run() -> Result<i32> {
 
             Ok(0)
         }
-        Command::Mcp(config) => {
-            let server = service::mcp::Mcp::new(config.service().await?)
-                .serve(rmcp::transport::stdio())
-                .await?;
-            server.waiting().await?;
-
-            Ok(0)
-        }
         Command::Ask(args) => ask(args).await,
         Command::Triage(args) => triage(args).await,
         Command::Evaluate(args) => evaluate(args).await,
-        Command::Observe(args) => observe(args).await,
-        Command::Doctor { remote } => doctor(&remote).await,
+        Command::Doctor(remote) => doctor(&remote).await,
         Command::Label { id, value, remote } => {
             remote
                 .print("/v1/label", &json!({"id":id,"value":value}))
                 .await
         }
         Command::Questions { limit, remote } => {
-            remote.print("/v1/questions", &json!({"limit":limit})).await
+            remote
+                .print("/v1/questions", &json!(service::QuestionsRequest { limit }))
+                .await
         }
         Command::Decisions {
             spec,
@@ -367,7 +335,12 @@ async fn run() -> Result<i32> {
             remote
                 .print(
                     "/v1/decisions",
-                    &json!({"spec":spec,"question":question,"unlabelled":unlabelled,"limit":limit}),
+                    &json!(service::DecisionsRequest {
+                        spec,
+                        question,
+                        unlabelled,
+                        limit,
+                    }),
                 )
                 .await
         }
@@ -395,15 +368,6 @@ async fn run() -> Result<i32> {
     }
 }
 
-async fn shutdown() {
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("SIGTERM handler");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {},
-        _ = terminate.recv() => {}
-    }
-}
-
 async fn serve(config: ConfigArgs, listen: String, api_key: Option<String>) -> Result<()> {
     let service = config.service().await?;
     let cancellation_token = tokio_util::sync::CancellationToken::new();
@@ -420,7 +384,13 @@ async fn serve(config: ConfigArgs, listen: String, api_key: Option<String>) -> R
         service::http::router(service, api_key.as_deref(), &cancellation_token),
     )
     .with_graceful_shutdown(async move {
-        shutdown().await;
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = terminate.recv() => {}
+        }
         cancellation_token.cancel();
     })
     .await?;
@@ -463,43 +433,30 @@ fn make_question(
     }
 }
 
-async fn ask(
-    AskArgs {
-        kind,
-        instructions,
-        spec,
-        options,
-        levels,
-        state,
-        endpoint,
-        exit_code,
-        no_learn,
-        remote,
-    }: AskArgs,
-) -> Result<i32> {
+async fn ask(args: AskArgs) -> Result<i32> {
     // Clap gives either --spec or both positionals, so a spec leaves this empty.
-    let questions: Vec<_> = kind
-        .zip(instructions)
-        .map(|(kind, instructions)| make_question(kind, instructions, options, levels))
-        .into_iter()
-        .collect();
-    let state = match state {
+    let question = args
+        .kind
+        .zip(args.instructions)
+        .map(|(kind, instructions)| make_question(kind, instructions, args.options, args.levels));
+    let state = match args.state {
         Some(state) => state,
         None => stdin("the state from stdin; end with Ctrl-D, or give --state")?
             .trim_end_matches('\n')
             .to_owned(),
     };
-    let body = remote
+    let body = args
+        .remote
         .post(
             "/v1/ask",
-            &json!({"state":state,"questions":questions,"spec":spec,"endpoint":endpoint,
-            "learn":!no_learn}),
+            &json!({"state":state,"questions":question.as_slice(),"spec":args.spec,
+            "endpoint":args.endpoint,"learn":!args.no_learn}),
         )
         .await?;
     println!("{body}");
     let verdict = body["results"][0]["verdict"].as_str().unwrap_or("unsure");
 
-    Ok(if !exit_code {
+    Ok(if !args.exit_code {
         0
     } else if verdict == "unsure" {
         3
@@ -517,8 +474,8 @@ fn stdin(hint: &str) -> Result<String> {
     Ok(io::read_to_string(io::stdin())?)
 }
 
-fn read(path: &Path) -> Result<String> {
-    fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
+fn read(path: &std::path::Path) -> Result<String> {
+    std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
 }
 
 async fn doctor(remote: &Remote) -> Result<i32> {
@@ -526,21 +483,17 @@ async fn doctor(remote: &Remote) -> Result<i32> {
         .send(remote.client()?.get(remote.at("/v1/doctor")))
         .await?;
     println!("{report}");
-    let default = report["endpoints"].as_array().and_then(|endpoints| {
-        endpoints
-            .iter()
-            .find(|endpoint| endpoint["name"] == report["default"])
-    });
+    let healthy = report["endpoints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|endpoint| {
+            endpoint["name"] == report["default"]
+                && endpoint["error"].is_null()
+                && endpoint["probe"]["error"].is_null()
+        });
 
-    Ok(
-        if default.is_none_or(|endpoint| {
-            !endpoint["error"].is_null() || !endpoint["probe"]["error"].is_null()
-        }) {
-            4
-        } else {
-            0
-        },
-    )
+    Ok(if healthy { 0 } else { 4 })
 }
 
 async fn triage(args: TriageArgs) -> Result<i32> {
@@ -616,7 +569,7 @@ async fn evaluate(mut args: EvaluateArgs) -> Result<i32> {
     let client = args.remote.client()?;
     let mut observations = Vec::with_capacity(cases.len());
     for case in cases {
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         let response = args
             .remote
             .send(client.post(args.remote.at("/v1/triage")).json(
@@ -637,68 +590,4 @@ async fn evaluate(mut args: EvaluateArgs) -> Result<i32> {
     );
 
     Ok(code)
-}
-
-async fn observe(mut args: ObserveArgs) -> Result<i32> {
-    args.remote.timeout_ms.get_or_insert(DECISION_TIMEOUT_MS);
-    let mut context = json!({"mode":"observe"});
-    let snapshot = (|| -> Result<Value> {
-        let snapshot: Value = serde_json::from_str(&read(&args.input)?)?;
-        anyhow::ensure!(
-            snapshot["context"].is_string()
-                && snapshot["items"]
-                    .as_array()
-                    .is_some_and(|items| items.len() <= MAX_TRIAGE_ITEMS),
-            "snapshot requires context text and an items array of at most {MAX_TRIAGE_ITEMS} candidates"
-        );
-
-        Ok(snapshot)
-    })();
-    let snapshot = match snapshot {
-        Ok(snapshot) => snapshot,
-        Err(e) => {
-            context["input_error"] = json!(format!("{e:#}"));
-            println!("{}", json!({"wakeAgent":true,"context":context}));
-
-            return Ok(0);
-        }
-    };
-    let start = Instant::now();
-    let response = args
-        .remote
-        .post(
-            "/v1/triage",
-            &json!({
-                "items":snapshot["items"], "context":snapshot["context"],
-                "spec":args.spec, "endpoint":args.endpoint
-            }),
-        )
-        .await;
-    let error = response.as_ref().err().map(|e| format!("{e:#}"));
-    let result = response.ok();
-    let record = json!({"mode":"observe", "spec":args.spec, "endpoint":args.endpoint,
-        "snapshot":snapshot, "result":result, "error":error,
-        "elapsed_ms":start.elapsed().as_secs_f64() * 1000.0,
-        "observed_at_unix_ms":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|elapsed| elapsed.as_millis())});
-    let saved = (|| -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&args.observations)?;
-
-        writeln!(file, "{record}")
-    })();
-    match saved {
-        Ok(()) => context["observations"] = json!(args.observations.to_string_lossy()),
-        Err(e) => context["observation_error"] = json!(e.to_string()),
-    }
-    if let Some(error) = error {
-        context["decision_error"] = json!(error);
-    }
-    // Keep verdicts out of the printed evidence so the observation does not bias its consumer.
-    context["snapshot"] = snapshot;
-    println!("{}", json!({"wakeAgent":true,"context":context}));
-
-    Ok(0)
 }
