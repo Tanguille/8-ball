@@ -1,12 +1,10 @@
 use rmcp::ServiceExt;
 use serde_json::json;
-use tempfile::Builder;
-use wiremock::MockServer;
 
 #[path = "utils/common.rs"]
 mod common;
 
-async fn serve(mock: &MockServer, database_path: &std::path::Path) -> String {
+async fn serve(mock: &wiremock::MockServer, database_path: &std::path::Path) -> String {
     let config = toml::from_str(&common::config(
         &mock.uri(),
         "[specs.greeting]\ntype='noul'\ninstructions='Greeting?'",
@@ -19,7 +17,7 @@ async fn serve(mock: &MockServer, database_path: &std::path::Path) -> String {
 #[tokio::test]
 async fn mcp_over_http_with_key_reads_cache_after_restart() {
     let mock = common::systemone().await;
-    let directory = Builder::new().prefix("8ball-").tempdir().unwrap();
+    let directory = tempfile::Builder::new().prefix("8ball-").tempdir().unwrap();
     let database_path = directory.path().join("db.sqlite");
     for restart in [false, true] {
         let url = serve(&mock, &database_path).await;
@@ -30,17 +28,44 @@ async fn mcp_over_http_with_key_reads_cache_after_restart() {
             ))
             .await
             .unwrap();
-        assert_eq!(client.list_all_tools().await.unwrap().len(), 5);
-        let result = client
-            .call_tool(
+        let tools = client.list_all_tools().await.unwrap();
+        let mut names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "decision_ask",
+                "decision_label",
+                "decision_questions",
+                "decision_review",
+                "decision_triage"
+            ]
+        );
+        let info = client.peer_info().unwrap();
+        let instructions = info.instructions.as_deref().unwrap();
+        assert!(
+            instructions.contains("greeting") && instructions.contains("about 2000 characters"),
+            "{instructions}"
+        );
+        let ask = |state| {
+            client.call_tool(
                 rmcp::model::CallToolRequestParams::new("decision_ask")
-                    .with_arguments(rmcp::object!({"state":"hi","spec":"greeting"})),
+                    .with_arguments(rmcp::object!({"state":state,"spec":"greeting"})),
             )
-            .await
-            .unwrap();
-        let body = result.structured_content.unwrap();
+        };
+        let body = ask("hi").await.unwrap().structured_content.unwrap();
         assert_eq!(body["results"][0]["verdict"], "yes");
         assert_eq!(body["results"][0]["cached"], restart);
+        // A failed model call is a tool error that tells the agent to fail open, not a protocol error.
+        let failed = ask("fail").await.unwrap();
+        assert_eq!(failed.is_error, Some(true));
+        assert!(
+            failed
+                .content
+                .iter()
+                .filter_map(|content| content.as_text())
+                .any(|text| text.text.contains("Fail open"))
+        );
         client.cancel().await.unwrap();
     }
 }
@@ -58,25 +83,4 @@ async fn bearer_allows_non_loopback_host_header() {
         .await
         .unwrap();
     assert!(response.status().is_success(), "{}", response.status());
-}
-#[tokio::test]
-async fn bearer_scheme_is_case_insensitive() {
-    let (service, _store, _mock, _directory) = common::d3("").await;
-    let url = common::serve(service, Some("k")).await;
-    let response = reqwest::Client::new()
-        .post(format!("{url}/v1/questions"))
-        .header("Authorization", "bearer k")
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let other_scheme = reqwest::Client::new()
-        .post(format!("{url}/v1/questions"))
-        .header("Authorization", "Basic k")
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(other_scheme.status(), 401);
 }

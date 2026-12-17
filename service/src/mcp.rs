@@ -121,14 +121,15 @@ fn build_instructions(service: &Service) -> String {
     } else {
         ""
     };
-    let limit = config
-        .endpoints
-        .get(&config.default)
-        .and_then(|endpoint| endpoint.max_state_chars)
-        .map_or_else(
-            || "a limited state (max_state_chars, 2000 by default; no limit for logprob)".into(),
-            |limit| format!("about {limit} characters"),
-        );
+    // An undetected kind counts as System One, so the stated limit can only be too low.
+    let endpoint = &config.endpoints[&config.default];
+    let kind = endpoint
+        .kind
+        .unwrap_or(domain::config::BackendKind::Systemone);
+    let limit = backend::state_limit(endpoint, kind).map_or_else(
+        || "the whole state".into(),
+        |limit| format!("about {limit} characters"),
+    );
     let mut instructions = format!(
         r#"8-ball answers typed questions about a text (`state`) with a small decision model, in about half a second, without an LLM turn.{escalation}
 Use it to gate (is this worth waking an agent / posting?), triage (which of these items matter?) and bucket (which category?).
