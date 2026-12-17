@@ -302,7 +302,7 @@ impl Store {
     pub async fn questions(&self, limit: u32) -> Result<Vec<QuestionRow>, StoreError> {
         Ok(sqlx::query_as(
             "SELECT d.spec,d.question_hash,q.question,COUNT(*) AS decisions,SUM(d.verdict='unsure') AS unsure,\
-             COUNT(d.label) AS labelled,MAX(d.ts) AS last_at \
+             COUNT(d.label) AS labelled,strftime('%Y-%m-%dT%H:%M:%SZ',MAX(d.ts)) AS last_at \
              FROM decisions d LEFT JOIN questions q ON q.question_hash=d.question_hash \
              GROUP BY d.spec,d.question_hash ORDER BY COUNT(*) DESC,MAX(d.ts) DESC LIMIT ?1",
         )
@@ -330,7 +330,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<DecisionRow>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT id,ts AS at,verdict,answer,state,label,endpoint FROM decisions d \
+            "SELECT id,strftime('%Y-%m-%dT%H:%M:%SZ',ts) AS at,verdict,answer,state,label,endpoint FROM decisions d \
              WHERE spec IS ?1 AND question_hash=?2 \
                AND (?3=0 OR ( \
                  id = (SELECT MAX(id) FROM decisions m \

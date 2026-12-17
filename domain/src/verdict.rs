@@ -35,18 +35,12 @@ impl Bands {
 }
 
 fn confidence_choice(probabilities: &[f64]) -> f64 {
-    if probabilities.len() < 2 {
-        return 1.0;
-    }
     let count = float(probabilities.len());
 
     ((probabilities[argmax(probabilities)] - 1.0 / count) / (1.0 - 1.0 / count)).max(0.0)
 }
 
 fn confidence_score(probabilities: &[f64]) -> f64 {
-    if probabilities.len() < 2 {
-        return 1.0;
-    }
     let count = float(probabilities.len());
     let mode = float(argmax(probabilities));
     let distance: f64 = (0_u32..)

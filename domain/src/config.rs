@@ -179,8 +179,10 @@ impl Config {
             return Err("learning.explore must be between 0 and 1".into());
         }
         for (name, endpoint) in &self.endpoints {
-            if endpoint.kind == Some(BackendKind::Logprob) && endpoint.model.is_none() {
-                return Err(format!("endpoint {name}: logprob needs model"));
+            if let Some(kind @ (BackendKind::Logprob | BackendKind::Decisions)) = endpoint.kind
+                && endpoint.model.is_none()
+            {
+                return Err(format!("endpoint {name}: kind {kind:?} needs model"));
             }
             // Fewer keeps no characters from either end of a long state.
             if endpoint.max_state_chars.is_some_and(|maximum| maximum < 2) {
