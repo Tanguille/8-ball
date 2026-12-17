@@ -177,7 +177,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(eightball_escalations_total{outcome=\"decided\"}[$__range])) / sum(increase(eightball_escalations_total[$__range]))",
+          "expr": "sum(increase(eightball_escalations_total{outcome=\"decided\"}[$__range])) / sum(increase(eightball_escalations_total{outcome!=\"budget\"}[$__range]))",
           "instant": true,
           "range": false
         }
@@ -517,7 +517,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Escalations by outcome",
-      "description": "decided: the escalation endpoint gave a clear answer. unsure: no clear answer either. error: it failed or was over budget; the unsure answer stands.",
+      "description": "decided: the escalation endpoint gave a clear answer. unsure: no clear answer either. error: the call failed. budget: over per_minute, not re-asked. On error and budget the unsure answer stands.",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"

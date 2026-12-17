@@ -10,5 +10,5 @@ sources:
   - https://github.com/Tanguille/8-ball
 dependencies:
   - name: common
-    repository: https://bjw-s-labs.github.io/helm-charts
+    repository: oci://ghcr.io/bjw-s-labs/helm
     version: 5.4.0
