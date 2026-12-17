@@ -86,5 +86,5 @@ If you use a shared server, set `EIGHTBALL_URL` and `EIGHTBALL_API_KEY`. Then ru
 | [MCP clients](docs/mcp-clients.md) | Claude Code, Codex, Cursor, qwen-code, OpenCode |
 | [Container image and Helm chart](docs/deploy.md) | Run it on a server or in Kubernetes |
 | [Privacy](docs/privacy.md) | What is stored and where requests go |
-| [Hermes pilot](docs/hermes-triage.md) | Test which GitOps updates are worth a closer look |
+| [Hermes triage](docs/hermes-triage.md) | Test which GitOps updates are worth a closer look |
 | [Development](docs/development.md) | Checks, dev models, live tests |
