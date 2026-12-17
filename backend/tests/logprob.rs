@@ -37,22 +37,34 @@ async fn endpoint(tokens: &[(&str, f64)], extra: &str) -> (Endpoint, MockServer)
     (Endpoint::new("chat", &config, None), mock)
 }
 #[tokio::test]
-async fn case_and_space_variants_add_mass() {
-    let (endpoint, _mock) = endpoint(&[("Yes", 0.6), (" yes", 0.3), ("no", 0.1)], "").await;
-    let probabilities = endpoint.ask("hi", &[question("noul")]).await.unwrap();
-    assert!((probabilities[0][0] - 0.9).abs() < 1e-9);
-    assert!((probabilities[0][1] - 0.1).abs() < 1e-9);
-}
-#[tokio::test]
-async fn trailing_whitespace_and_punctuation_match_labels() {
-    for (kind, tokens) in [
-        ("noul", vec![(" Yes.\n", 0.9), ("no,", 0.1)]),
-        ("choice", vec![(" A:", 0.9), ("B. ", 0.1)]),
+async fn tokens_map_to_labels() {
+    for (kind, tokens, expected) in [
+        // Case and space variants add their mass.
+        (
+            "noul",
+            vec![("Yes", 0.6), (" yes", 0.3), ("no", 0.1)],
+            vec![0.9, 0.1],
+        ),
+        // Trailing whitespace and punctuation still match.
+        ("noul", vec![(" Yes.\n", 0.9), ("no,", 0.1)], vec![0.9, 0.1]),
+        (
+            "choice",
+            vec![(" A:", 0.9), ("B. ", 0.1)],
+            vec![0.9, 0.1, 0.0],
+        ),
+        // Letters map to options in order.
+        (
+            "choice",
+            vec![("A", 0.7), ("B", 0.2), ("C", 0.1)],
+            vec![0.7, 0.2, 0.1],
+        ),
     ] {
         let (endpoint, _mock) = endpoint(&tokens, "").await;
         let probabilities = endpoint.ask("hi", &[question(kind)]).await.unwrap();
-        assert!((probabilities[0][0] - 0.9).abs() < 1e-9);
-        assert!((probabilities[0][1] - 0.1).abs() < 1e-9);
+        assert_eq!(probabilities[0].len(), expected.len(), "{tokens:?}");
+        for (probability, expected) in probabilities[0].iter().zip(expected) {
+            assert!((probability - expected).abs() < 1e-9, "{tokens:?}");
+        }
     }
 }
 #[tokio::test]
@@ -67,14 +79,6 @@ async fn lowercase_choice_does_not_match_and_low_mass_errors() {
         error.contains("model did not answer with a label (mass 0.45)"),
         "{error}"
     );
-}
-#[tokio::test]
-async fn letters_map_in_option_order() {
-    let (endpoint, _mock) = endpoint(&[("A", 0.7), ("B", 0.2), ("C", 0.1)], "").await;
-    let probabilities = endpoint.ask("hi", &[question("choice")]).await.unwrap();
-    for (probability, expected) in probabilities[0].iter().zip([0.7, 0.2, 0.1]) {
-        assert!((probability - expected).abs() < 1e-9);
-    }
 }
 #[tokio::test]
 async fn twenty_seven_options_rejected() {

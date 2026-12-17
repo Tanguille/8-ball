@@ -72,10 +72,8 @@ pub async fn ask(
             if sum == 0.0 {
                 return Err(BackendError("probabilities sum to zero".into()));
             }
-            if (sum - 1.0).abs() > 1e-6 {
-                for probability in &mut probabilities {
-                    *probability /= sum;
-                }
+            for probability in &mut probabilities {
+                *probability /= sum;
             }
 
             Ok(probabilities)

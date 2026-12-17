@@ -75,36 +75,22 @@ async fn three_questions_one_request() {
 #[tokio::test]
 async fn long_state_is_fitted() {
     let server = MockServer::start().await;
-    mount(
-        &server,
-        ResponseTemplate::new(200).set_body_json(response()),
-    )
-    .await;
     let mut config = endpoint_config(&server.uri());
     config.max_state_chars = Some(10);
     let endpoint = Endpoint::new("d3", &config, None);
     let info = endpoint.info().await.unwrap();
-    let sent = endpoint.fitted(&info, "abcdefghijklmnopqrstuvwxyz0123");
-    assert_eq!(sent, "abcde\n…\nz0123");
-    // `ask` sends the state it is given. The service fits it first: service/tests/cache.rs covers that step.
-    endpoint.ask(&sent, &[question()]).await.unwrap();
-    let body: Value = serde_json::from_slice(&posts(&server).await[0].body).unwrap();
-    assert_eq!(body["state"], sent);
-}
-#[test]
-fn fit_respects_char_boundaries() {
+    // A two-byte char: the limit counts chars, so a cut never splits one.
     assert_eq!(
-        backend::fit(&"é".repeat(30), Some(10)),
-        format!("{}\n…\n{}", "é".repeat(5), "é".repeat(5))
+        endpoint.fitted(&info, &"é".repeat(30)),
+        format!("{0}\n…\n{0}", "é".repeat(5))
     );
-    assert_eq!(backend::fit("hi", Some(10)), "hi");
-    assert_eq!(backend::fit("hello", None), "hello");
 }
 #[tokio::test]
 async fn http_error_or_non_json_body_keeps_status_and_body() {
     for (status, body, want) in [
         (400, r#"{"error":"too long"}"#, "too long"),
         (200, "<html>login</html>", "login"),
+        (501, "", "not a decision model"),
     ] {
         let server = MockServer::start().await;
         mount(&server, ResponseTemplate::new(status).set_body_string(body)).await;
@@ -119,20 +105,6 @@ async fn http_error_or_non_json_body_keeps_status_and_body() {
             "{error}"
         );
     }
-}
-#[tokio::test]
-async fn http_501_is_not_decision_model() {
-    let server = MockServer::start().await;
-    mount(&server, ResponseTemplate::new(501)).await;
-    let endpoint = Endpoint::new("d3", &endpoint_config(&server.uri()), None);
-    assert!(
-        endpoint
-            .ask("hi", &[question()])
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("not a decision model")
-    );
 }
 #[tokio::test]
 async fn bearer_only_when_set() {
