@@ -11,7 +11,7 @@ A spec is a named question in the configuration. The state is the text to judge.
 | `questions` | List the stored questions with their decision, `unsure`, and label counts, and their [calibrations](http-api.md#questions). Find ad-hoc questions that come back often, and save them as specs. |
 | `decisions --spec <spec>` | List the stored decisions of the current spec version, newest first, with verdicts and states. `--unlabelled` hides labeled ones. `--question <hash>` lists an ad-hoc question, or an older spec version together with `--spec`. It also lists a spec removed from the configuration, with `labelable: false` rows. |
 | `label <id> <value>` | Label a saved decision of a current spec, or of an ad-hoc question when `learning.ad_hoc` is on. The value is `yes`, `no`, an option name, or a level index. |
-| `calibrate <spec>` | Fit bands (decision thresholds) from labeled states. `--precision` takes 0.5 to 0.99 and defaults to 0.95. `--dry-run` reports without a save. |
+| `calibrate <spec>` | Fit bands (decision thresholds) from labeled states. `--precision` takes 0.5 to 0.99 and defaults to 0.95. If the current model has no stored answer for a labeled state, `calibrate` asks it and stores the answer. `--dry-run` does this too, but it reports the bands without saving them. |
 | `doctor` | Report endpoint detection, health, model fingerprints, and spec calibration. |
 | `config check [<path>]` | Make sure that a TOML file is valid, without a server. `<path>` defaults to `EIGHTBALL_CONFIG`, then the [configuration path](configuration.md). |
 

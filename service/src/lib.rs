@@ -784,7 +784,7 @@ impl Service {
         precision: Option<f64>,
         dry_run: bool,
     ) -> Result<CalibrateResponse, ServiceError> {
-        // Check before judging: the fit below re-asks the model for every labelled state.
+        // Check before judging: the fit below asks the model about every labelled state without a stored answer.
         verdict::check_target(precision.unwrap_or(0.95)).map_err(ServiceError::BadRequest)?;
         let (questions, name) = self.resolve_questions(Some(spec), &[], None)?;
 

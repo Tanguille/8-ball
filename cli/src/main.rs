@@ -261,6 +261,8 @@ enum Command {
         /// Precision target, 0.5 to 0.99 (default 0.95).
         #[arg(long)]
         precision: Option<f64>,
+        /// Report the bands without saving them. This still asks the model about labelled states that have no stored
+        /// answer, and stores those answers.
         #[arg(long)]
         dry_run: bool,
         #[command(flatten)]
