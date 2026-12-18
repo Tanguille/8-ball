@@ -41,8 +41,14 @@ fn rejects_invalid_configs() {
             ),
             "spec s: choice needs at least 2 options",
         ),
-        (format!("{MINIMAL}kind = 'logprob'\n"), "model"),
-        (format!("{MINIMAL}kind = 'decisions'\n"), "model"),
+        (
+            format!("{MINIMAL}kind = 'logprob'\n"),
+            "kind logprob needs model",
+        ),
+        (
+            format!("{MINIMAL}kind = 'decisions'\n"),
+            "kind decisions needs model",
+        ),
         (format!("{MINIMAL}[learning]\ncolour = 1\n"), "colour"),
         (
             format!("{TWO_ENDPOINTS}[escalation]\nendpoint = 'nope'\n"),

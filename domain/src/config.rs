@@ -182,7 +182,13 @@ impl Config {
             if let Some(kind @ (BackendKind::Logprob | BackendKind::Decisions)) = endpoint.kind
                 && endpoint.model.is_none()
             {
-                return Err(format!("endpoint {name}: kind {kind:?} needs model"));
+                // The config spelling, not the Debug name.
+                let kind = if kind == BackendKind::Logprob {
+                    "logprob"
+                } else {
+                    "decisions"
+                };
+                return Err(format!("endpoint {name}: kind {kind} needs model"));
             }
             // Fewer keeps no characters from either end of a long state.
             if endpoint.max_state_chars.is_some_and(|maximum| maximum < 2) {
