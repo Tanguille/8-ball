@@ -158,9 +158,9 @@ impl Store {
     pub async fn metadata(
         &self,
         id: i64,
-    ) -> Result<Option<(Option<String>, String, String, Option<String>)>, StoreError> {
+    ) -> Result<Option<(Option<String>, String, String)>, StoreError> {
         Ok(
-            sqlx::query_as("SELECT spec,question_hash,state_hash,label FROM decisions WHERE id=?1")
+            sqlx::query_as("SELECT spec,question_hash,state_hash FROM decisions WHERE id=?1")
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?,
@@ -175,7 +175,7 @@ impl Store {
         state_hash: &str,
     ) -> Result<Vec<String>, StoreError> {
         Ok(sqlx::query_scalar(
-            "SELECT endpoint FROM decisions WHERE spec IS ?1 AND question_hash=?2 AND state_hash=?3 GROUP BY endpoint ORDER BY MIN(id)",
+            "SELECT endpoint FROM decisions WHERE (spec IS ?1 OR spec IS NULL) AND question_hash=?2 AND state_hash=?3 GROUP BY endpoint ORDER BY MIN(id)",
         )
         .bind(spec)
         .bind(question_hash)

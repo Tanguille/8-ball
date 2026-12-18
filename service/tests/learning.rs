@@ -315,6 +315,29 @@ async fn a_corrected_label_turns_the_side_on_again() {
 }
 
 #[tokio::test]
+async fn ad_hoc_labels_turn_a_spec_side_off_and_on_again() {
+    let app = fixture("explore = 0.0").await;
+    let mut ids = Vec::new();
+    for state in ["yes-1", "yes-2"] {
+        let request = json!({"state":state,"questions":[common::greeting()]});
+        ids.push(common::ask(&app.service, request).await.id);
+    }
+    for (label, yes_at) in [("no", 1.01), ("yes", 0.85)] {
+        for &id in &ids {
+            app.service.label(id, label.into()).await.unwrap();
+        }
+        assert_eq!(
+            fit(&app).await.map(|(bands, _)| bands),
+            Some(verdict::Bands::Noul {
+                yes_at,
+                no_at: 0.15
+            }),
+            "labels {label}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_contradiction_waits_for_a_running_refit() {
     let app = fixture("explore = 0.0").await;
     // The 20th `bucket` label refits 20 states, which is still running when the second contradiction comes in.

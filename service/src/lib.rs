@@ -475,7 +475,7 @@ impl Service {
     }
 
     pub async fn label(&self, id: i64, value: String) -> Result<LabelResponse, ServiceError> {
-        let (spec, question_hash, state_hash, old) = self
+        let (spec, question_hash, state_hash) = self
             .store
             .metadata(id)
             .await?
@@ -499,38 +499,92 @@ impl Service {
             _ => value,
         };
         check_label(&question.kind, "label", &value)?;
+        let mut scopes = vec![spec.clone()];
+        // An ad-hoc label also serves every spec with the same question.
+        if spec.is_none() {
+            scopes.extend(
+                self.config
+                    .specs
+                    .iter()
+                    .filter(|(name, spec)| {
+                        verdict::question_hash(&spec.question(name)) == question_hash
+                    })
+                    .map(|(name, _)| Some(name.clone())),
+            );
+        }
+        let mut before = Vec::new();
+        for scope in &scopes {
+            before.push(
+                self.effective_label(scope.as_deref(), &question_hash, &state_hash)
+                    .await?,
+            );
+        }
         if !self.store.set_label(id, &value).await? {
             return Err(ServiceError::BadRequest(format!("no decision {id}")));
         }
         if self.config.learning.recalibrate_after > 0 {
-            let relabelled = old.is_some_and(|old| old != value);
-            // A label serves every endpoint that answered this state, an escalated one's primary included, while it
-            // is still configured.
-            let endpoints = self
-                .store
-                .endpoints(spec.as_deref(), &question_hash, &state_hash)
-                .await?;
-            for name in endpoints
-                .iter()
-                .filter(|name| self.endpoints.contains_key(name.as_str()))
-            {
-                if let Err(e) = self
-                    .maybe_recalibrate(
-                        spec.as_deref(),
-                        &question,
-                        name,
-                        &state_hash,
-                        &value,
-                        relabelled,
-                    )
-                    .await
+            for (scope, before) in scopes.iter().zip(before) {
+                let scope = scope.as_deref();
+                let Some(label) = self
+                    .effective_label(scope, &question_hash, &state_hash)
+                    .await?
+                else {
+                    continue;
+                };
+                let relabelled = before.is_some_and(|before| before != label);
+                // A label serves every endpoint that answered this state, an escalated one's primary included, while
+                // it is still configured.
+                for name in self
+                    .store
+                    .endpoints(scope, &question_hash, &state_hash)
+                    .await?
+                    .iter()
+                    .filter(|name| self.endpoints.contains_key(name.as_str()))
                 {
-                    tracing::warn!(error = %e, endpoint = %name, "automatic recalibration failed");
+                    if let Err(e) = self
+                        .maybe_recalibrate(scope, &question, name, &state_hash, &label, relabelled)
+                        .await
+                    {
+                        tracing::warn!(error = %e, endpoint = %name, "automatic recalibration failed");
+                    }
                 }
             }
         }
 
         Ok(LabelResponse { id, label: value })
+    }
+
+    /// The label that counts for a question and state: the spec's own, else the one on the same ad-hoc question.
+    async fn effective_label(
+        &self,
+        spec: Option<&str>,
+        question_hash: &str,
+        state_hash: &str,
+    ) -> Result<Option<String>, ServiceError> {
+        Ok(self
+            .store
+            .remembered(spec, question_hash, state_hash)
+            .await?
+            .map(|(_, _, label)| label))
+    }
+
+    /// The cached answer that a fit uses: the spec's own, else the one to the same ad-hoc question. An ask does not
+    /// reuse the latter: the decision would carry the id of an ad-hoc row.
+    async fn fit_answer(
+        &self,
+        calibration_id: &str,
+        state_hash: &str,
+        spec: Option<&str>,
+    ) -> Result<Option<domain::Probs>, ServiceError> {
+        for scope in [spec, None] {
+            if let Some((_, probabilities)) =
+                self.store.cached(calibration_id, state_hash, scope).await?
+            {
+                return Ok(Some(probabilities));
+            }
+        }
+
+        Ok(None)
     }
 
     /// The stored text of an ad-hoc question, which `label` checks values against.
@@ -584,16 +638,15 @@ impl Service {
             |(bands, report)| (*bands, Some(report.target)),
         );
         let contradicted = self
-            .store
-            .cached(&calibration_id, state_hash, spec)
+            .fit_answer(&calibration_id, state_hash, spec)
             .await?
-            .is_some_and(|(_, probabilities)| {
+            .is_some_and(|probabilities| {
                 let answer = verdict::verdict(&question.kind, &probabilities, previous);
 
                 answer != "unsure" && answer != label
             });
-        // Refit once the count has crossed a multiple since the last refit, so a refit that a failed probe skipped runs
-        // at the next label instead of the next multiple. The count in memory also covers a refit that stored nothing
+        // Refit once the count has crossed a multiple since the last refit, so a regular refit that a failed probe
+        // skipped runs at the next label instead of the next multiple. The count in memory also covers a refit that stored nothing
         // and states that conflicting labels leave out of the fit. After a restart, the examples of the stored report
         // stand in, which can cost one extra refit.
         let key = verdict::calibration_key(&calibration_id, spec);
@@ -863,19 +916,8 @@ impl Service {
 
                 continue;
             }
-            let mut cached = self
-                .store
-                .cached(&calibration_id, &state_hash, spec)
-                .await?;
-            if cached.is_none() {
-                // The answer to the same ad-hoc question is as good for a fit. An ask does not reuse it: the decision
-                // would carry the id of an ad-hoc row, and a label on that row does not refit the spec.
-                cached = self
-                    .store
-                    .cached(&calibration_id, &state_hash, None)
-                    .await?;
-            }
-            let probabilities = if let Some((_, probabilities)) = cached {
+            let cached = self.fit_answer(&calibration_id, &state_hash, spec).await?;
+            let probabilities = if let Some(probabilities) = cached {
                 probabilities
             } else if previous.is_some() {
                 continue;

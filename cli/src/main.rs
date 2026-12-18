@@ -227,7 +227,8 @@ enum Command {
     Evaluate(EvaluateArgs),
     /// Inspect endpoint detection and health.
     Doctor(Remote),
-    /// Label a saved decision (a current spec, or an ad-hoc question when `learning.ad_hoc` is on).
+    /// Label a saved decision: a current spec, or an ad-hoc question when `learning.ad_hoc` is on or a spec asks the
+    /// same question.
     Label {
         id: i64,
         value: String,

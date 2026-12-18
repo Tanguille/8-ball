@@ -441,18 +441,12 @@ async fn labelled_prefers_the_label_of_the_spec_over_an_ad_hoc_one() {
 }
 
 #[tokio::test]
-async fn metadata_returns_spec_question_state_and_label() {
+async fn metadata_returns_spec_question_and_state() {
     let (_directory, _, store) = opened().await;
     let id = insert(&store, decision("one")).await;
-    store.set_label(id, "yes").await.unwrap();
     assert_eq!(
         store.metadata(id).await.unwrap(),
-        Some((
-            Some("greeting".into()),
-            "question".into(),
-            "one".into(),
-            Some("yes".into())
-        ))
+        Some((Some("greeting".into()), "question".into(), "one".into()))
     );
 }
 
