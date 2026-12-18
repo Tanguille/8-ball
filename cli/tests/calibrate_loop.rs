@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use tokio::process::Command;
-use wiremock::{MockServer, matchers};
+use wiremock::MockServer;
 
 use domain::config::Config;
 use service::Service;
@@ -19,44 +19,11 @@ struct App {
     store: store::Store,
 }
 async fn app() -> App {
-    let model = MockServer::start().await;
-    wiremock::Mock::given(matchers::method("POST"))
-        .and(matchers::path("/v1/systemone"))
-        .respond_with(|request: &wiremock::Request| {
-            let body: Value = serde_json::from_slice(&request.body).unwrap();
-            let state = body["state"].as_str().unwrap();
-            let offset = f64::from(state.bytes().fold(0_u8, u8::wrapping_add) % 10) / 100.0;
-            let probabilities = if state.contains("hello") {
-                0.90 + offset
-            } else {
-                0.01 + offset
-            };
-            let answers: serde_json::Map<String, Value> = body["questions"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(id, question)| {
-                    let answer = match question["type"].as_str().unwrap() {
-                        "noul" => json!({"type":"noul","noul":probabilities}),
-                        "choice" => json!({"type":"choice","probabilities":{"a":0.9,"b":0.1}}),
-                        "score" => json!({"type":"score","probabilities":{"0":0.1,"1":0.9}}),
-                        _ => unreachable!(),
-                    };
-
-                    (id.clone(), answer)
-                })
-                .collect();
-
-            wiremock::ResponseTemplate::new(200).set_body_json(json!({"answers":answers}))
-        })
-        .mount(&model)
-        .await;
-    let config: Config = toml::from_str(
-        &format!(
-            "default='d3'\n[endpoints.d3]\nurl='{}'\nkind='systemone'\n[specs.greeting]\ntype='noul'\ninstructions='Greeting?'\n[specs.team]\ntype='choice'\ninstructions='Team?'\ncriteria={{a='',b=''}}\n[specs.urgency]\ntype='score'\ninstructions='Urgent?'\ncriteria=['low','high']\n[learning]\nrecalibrate_after=0\nad_hoc=false\nexplore=0.0",
-            model.uri(),
-        ),
-    )
+    let model = common::systemone().await;
+    let config: Config = toml::from_str(&common::config(
+        &model.uri(),
+        "[specs.greeting]\ntype='noul'\ninstructions='Greeting?'\n[specs.team]\ntype='choice'\ninstructions='Team?'\ncriteria={a='',b=''}\n[specs.urgency]\ntype='score'\ninstructions='Urgent?'\ncriteria=['low','high']\n[learning]\nrecalibrate_after=0\nad_hoc=false\nexplore=0.0",
+    ))
     .unwrap();
     let (service, store, directory) = common::service(config.clone()).await;
     let url = common::serve(service.clone(), None).await;
@@ -94,7 +61,7 @@ async fn full_ask_label_calibrate_loop_reuses_cache_and_invalidates_edits() {
         let state = if yes {
             format!("hello message {number}")
         } else {
-            format!("invoice message {number}")
+            format!("no-{number}")
         };
         let decision = ask(&app.service, "greeting", &state).await;
         assert_eq!(
@@ -215,41 +182,52 @@ async fn conflicting_labels_are_excluded() {
     );
 }
 
-#[tokio::test]
-async fn cli_supports_spec_labels_and_calibration() {
-    let app = app().await;
+/// Runs `8ball` with `args`, checks that it succeeded, and returns its JSON output.
+async fn cli(args: &[&str]) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_8ball"))
-        .args([
-            "ask",
-            "--spec",
-            "greeting",
-            "--state",
-            "hello cli",
-            "--url",
-            &app.url,
-        ])
+        .args(args)
         .output()
         .await
         .unwrap();
     assert!(
         output.status.success(),
-        "{}",
+        "{args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+#[tokio::test]
+async fn cli_supports_spec_labels_review_and_calibration() {
+    let app = app().await;
+    let url = app.url.as_str();
+    let result = cli(&[
+        "ask",
+        "--spec",
+        "greeting",
+        "--state",
+        "hello cli",
+        "--url",
+        url,
+    ])
+    .await;
     let id = result["results"][0]["id"].as_i64().unwrap().to_string();
-    let label = Command::new(env!("CARGO_BIN_EXE_8ball"))
-        .args(["label", &id, "yes", "--url", &app.url])
-        .output()
-        .await
-        .unwrap();
-    assert!(label.status.success());
-    let calibration = Command::new(env!("CARGO_BIN_EXE_8ball"))
-        .args(["calibrate", "greeting", "--dry-run", "--url", &app.url])
-        .output()
-        .await
-        .unwrap();
-    assert!(calibration.status.success());
-    let report: Value = serde_json::from_slice(&calibration.stdout).unwrap();
+    cli(&["label", &id, "yes", "--url", url]).await;
+    // The only decision is labelled now, so --unlabelled lists none.
+    let unlabelled = cli(&[
+        "decisions",
+        "--spec",
+        "greeting",
+        "--unlabelled",
+        "--url",
+        url,
+    ])
+    .await;
+    assert_eq!(unlabelled["decisions"], json!([]));
+    let questions = cli(&["questions", "--url", url]).await;
+    assert_eq!(questions["questions"].as_array().unwrap().len(), 1);
+    assert_eq!(questions["questions"][0]["spec"], "greeting");
+    assert_eq!(questions["questions"][0]["labelled"], 1);
+    let report = cli(&["calibrate", "greeting", "--dry-run", "--url", url]).await;
     assert_eq!(report["stored"], false);
 }

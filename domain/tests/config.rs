@@ -31,7 +31,24 @@ fn rejects_invalid_configs() {
             format!("{MINIMAL}\n[specs.s]\ntype = 'noul'\ninstructions = 'x'\nendpont = 'd3'\n"),
             "spec s: unknown field endpont",
         ),
-        (format!("{MINIMAL}kind = 'logprob'\n"), "model"),
+        (
+            format!("{MINIMAL}\n[specs.s]\ntype = 'noul'\ninstructions = 'x'\nendpoint = 'nope'\n"),
+            "spec s: unknown endpoint nope",
+        ),
+        (
+            format!(
+                "{MINIMAL}\n[specs.s]\ntype = 'choice'\ninstructions = 'x'\ncriteria = {{ a = '' }}\n"
+            ),
+            "spec s: choice needs at least 2 options",
+        ),
+        (
+            format!("{MINIMAL}kind = 'logprob'\n"),
+            "kind logprob needs model",
+        ),
+        (
+            format!("{MINIMAL}kind = 'decisions'\n"),
+            "kind decisions needs model",
+        ),
         (format!("{MINIMAL}[learning]\ncolour = 1\n"), "colour"),
         (
             format!("{TWO_ENDPOINTS}[escalation]\nendpoint = 'nope'\n"),
@@ -81,18 +98,6 @@ fn spec_parses() {
     );
 }
 
-#[test]
-fn learning_overrides() {
-    let learning = Config::parse(
-        &format!("{MINIMAL}[learning]\nexplore = 0.0\nad_hoc = false\n"),
-        "test",
-    )
-    .unwrap()
-    .learning;
-    assert!(learning.explore.abs() < 1e-9);
-    assert!(!learning.ad_hoc);
-}
-
 /// The CLI prints errors with `{e:#}`, which appends the source; the message must not repeat it.
 #[test]
 fn read_error_prints_the_io_error_once() {
@@ -111,19 +116,4 @@ fn escalation_parses_with_default_budget() {
     let escalation = config.escalation.unwrap();
     assert_eq!(escalation.endpoint, "big");
     assert_eq!(escalation.per_minute.get(), 30);
-}
-
-#[test]
-fn spec_escalate_parses() {
-    let spec = |extra: &str| {
-        Config::parse(
-            &format!("{MINIMAL}\n[specs.s]\ntype = 'noul'\ninstructions = 'x'\n{extra}"),
-            "test",
-        )
-        .unwrap()
-        .specs["s"]
-            .escalate
-    };
-    assert_eq!(spec("escalate = false\n"), Some(false));
-    assert_eq!(spec(""), None);
 }

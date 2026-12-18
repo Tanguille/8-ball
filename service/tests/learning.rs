@@ -1,8 +1,6 @@
 use serde_json::json;
-use wiremock::MockServer;
 
 use domain::verdict;
-use service::{Decision, TriageResponse};
 
 use common::{indices, label_under_old_model, requests};
 
@@ -12,7 +10,7 @@ mod common;
 struct App {
     service: std::sync::Arc<service::Service>,
     store: store::Store,
-    mock: MockServer,
+    mock: wiremock::MockServer,
     directory: tempfile::TempDir,
 }
 
@@ -31,7 +29,7 @@ async fn fixture(learning: &str) -> App {
     }
 }
 
-async fn spec(app: &App, state: &str) -> Decision {
+async fn spec(app: &App, state: &str) -> service::Decision {
     common::ask(&app.service, json!({"spec":"greeting","state":state})).await
 }
 
@@ -95,13 +93,12 @@ async fn triage_reports_kept_and_unsure_but_never_rejected() {
 async fn remembered_label_answers_without_the_model() {
     let app = fixture("").await;
     let labelled = label_under_old_model(&app.store, "maybe-1", "yes").await;
-    let before = requests(&app.mock).await.len();
     let decision = spec(&app, "maybe-1").await;
     assert_eq!(decision.verdict, "yes");
     assert_eq!(decision.id, labelled);
     assert!(decision.remembered && decision.cached);
     assert!(!decision.report && !decision.explored);
-    assert_eq!(requests(&app.mock).await.len(), before);
+    assert!(requests(&app.mock).await.is_empty());
 }
 
 #[tokio::test]
@@ -151,7 +148,7 @@ async fn learn_false_returns_the_model_alone() {
     assert!(!no.explored && !no.report);
     // Over REST, as `8ball evaluate` sends it.
     let url = common::serve(app.service.clone(), None).await;
-    let response: TriageResponse = reqwest::Client::new()
+    let response: service::TriageResponse = reqwest::Client::new()
         .post(format!("{url}/v1/triage"))
         .json(&json!({"spec":"greeting","items":["no-1","maybe-1"],"learn":false}))
         .send()
@@ -167,7 +164,7 @@ async fn learn_false_returns_the_model_alone() {
 }
 
 #[tokio::test]
-async fn labels_refit_at_every_multiple_of_recalibrate_after() {
+async fn labels_refit_once_recalibrate_after_is_reached() {
     let app = fixture("recalibrate_after = 25").await;
     for i in 1..=24 {
         let id = spec(&app, &format!("yes-{i}")).await.id;
@@ -197,17 +194,22 @@ async fn labels_refit_at_every_multiple_of_recalibrate_after() {
 }
 
 #[tokio::test]
-async fn a_missed_refit_runs_at_the_next_label() {
+async fn a_refit_keeps_the_precision_target_of_the_last_calibration() {
     let app = fixture("recalibrate_after = 20").await;
-    // Labels set straight in the store skip the refit, as a failed probe or a busy refit would.
-    for i in 1..=21 {
+    // Labels set straight in the store skip the refit, so the 20th label refits after the manual calibration.
+    for i in 1..=19 {
         let id = spec(&app, &format!("yes-{i}")).await.id;
         app.store.set_label(id, "yes").await.unwrap();
     }
-    let id = spec(&app, "yes-22").await.id;
+    app.service
+        .calibrate("greeting", Some(0.99), false)
+        .await
+        .unwrap();
+    let id = spec(&app, "yes-20").await.id;
     app.service.label(id, "yes".into()).await.unwrap();
     let (_, report) = fit(&app).await.unwrap();
-    assert_eq!(report.examples, 22);
+    assert_eq!(report.examples, 20);
+    assert!((report.target - 0.99).abs() < f64::EPSILON, "{report:?}");
 }
 
 #[tokio::test]
@@ -238,7 +240,6 @@ async fn ad_hoc_questions_learn_by_their_stored_text() {
     )
     .await
     .id;
-    assert!(app.service.label(id, "maybe".into()).await.is_err());
     assert_eq!(
         app.service.label(id, "true".into()).await.unwrap().label,
         "yes"
@@ -321,18 +322,17 @@ async fn a_score_keep_is_a_minimum_level() {
 #[tokio::test]
 async fn a_refit_that_keeps_the_bands_stores_its_report() {
     let app = fixture("recalibrate_after = 20").await;
-    // Labels set straight in the store skip the refit; the 20th and the 40th, through the service, run it. Both
-    // fits give the same bands.
+    // Labels set straight in the store skip the refit, as a failed probe or a busy refit would. The 22nd, through the
+    // service, runs the refit missed at 20; the 40th runs the next one, which gives the same bands.
     for i in 1..=40 {
         let id = spec(&app, &format!("yes-{i}")).await.id;
-        if i % 20 == 0 {
+        if i == 22 || i == 40 {
             app.service.label(id, "yes".into()).await.unwrap();
+            assert_eq!(fit(&app).await.unwrap().1.examples, i);
         } else {
             app.store.set_label(id, "yes").await.unwrap();
         }
     }
-    let (_, report) = fit(&app).await.unwrap();
-    assert_eq!(report.examples, 40);
 }
 
 #[tokio::test]

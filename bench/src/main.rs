@@ -62,8 +62,6 @@ const TASKS: [Task; 3] = [
     },
 ];
 
-/// Each case belongs to one split by its id, so the two never share a case. Tune questions and
-/// policies on `dev`; report only `test`.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Split {
     Test,
@@ -75,6 +73,8 @@ struct Args {
     /// Cases per expected answer, per task. A task with fewer uses all it has.
     #[arg(long, default_value_t = 200)]
     per_side: usize,
+    /// Each case belongs to one split by its id, so the two never share a case. Tune questions and
+    /// policies on `dev`; report only `test`.
     #[arg(long, value_enum, default_value_t = Split::Test)]
     split: Split,
     /// Endpoints to run, from dev/config.toml, dev/bench.toml and `--config`.
@@ -124,12 +124,11 @@ async fn main() -> Result<()> {
     let mut args = Args::parse();
     fs::create_dir_all(&args.out)?;
     let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dev");
-    let mut config = fs::read_to_string(dev.join("config.toml"))?
-        + "\n"
-        + &fs::read_to_string(dev.join("bench.toml"))?;
-    for extra in &args.config {
+    let mut config = String::new();
+    let base = [dev.join("config.toml"), dev.join("bench.toml")];
+    for path in base.iter().chain(&args.config) {
+        config += &fs::read_to_string(path).with_context(|| path.display().to_string())?;
         config += "\n";
-        config += &fs::read_to_string(extra).with_context(|| extra.display().to_string())?;
     }
 
     // A new database for each run, so no answer comes from the cache.
@@ -151,7 +150,12 @@ async fn main() -> Result<()> {
         .names
         .iter()
         .zip(&runs)
-        .map(|(name, by_task)| (name, TASKS.iter().map(|t| t.spec).zip(by_task).collect()))
+        .map(|(name, by_task)| {
+            (
+                name,
+                TASKS.iter().map(|task| task.spec).zip(by_task).collect(),
+            )
+        })
         .collect();
     fs::write(
         args.out.join("observations.json"),
@@ -202,7 +206,7 @@ fn eightball() -> Result<Command> {
     let path = std::env::current_exe()?.with_file_name("8ball");
     ensure!(
         path.exists(),
-        "{} not found; run `cargo build --release -p cli -p bench`",
+        "{} not found; build with `cargo build --release -p cli -p bench`, then run target/release/bench",
         path.display()
     );
     let mut command = Command::new(path);
@@ -226,7 +230,6 @@ async fn doctor(url: &str) -> Result<Value> {
 
 struct Server {
     child: std::process::Child,
-    reader: Option<thread::JoinHandle<()>>,
     url: String,
 }
 
@@ -234,9 +237,6 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
     }
 }
 
@@ -257,19 +257,20 @@ impl Server {
             .stderr(Stdio::piped())
             .spawn()
             .context("start 8ball serve")?;
+        // Built before the url is known, so Drop kills the child on every early return.
         let mut server = Self {
             child,
-            reader: None,
             url: String::new(),
         };
         let mut stderr = io::BufReader::new(server.child.stderr.take().context("server stderr")?);
         let (send, receive) = mpsc::channel();
-        server.reader = Some(thread::spawn(move || {
+        // Not joined: once Drop reaps the child, its stderr closes and the thread ends.
+        thread::spawn(move || {
             let result = listening_url(&mut stderr);
             let _ = send.send(result);
             // Keep the child writable while doctor and evaluate run.
             let _ = io::copy(&mut stderr, &mut io::sink());
-        }));
+        });
         server.url = receive
             .recv_timeout(Duration::from_secs(10))
             .context("waiting for 8ball serve to announce its listening address")??;
@@ -304,7 +305,7 @@ fn doctor_endpoint<'a>(doctor: &'a Value, name: &str) -> Option<&'a Value> {
     doctor["endpoints"]
         .as_array()?
         .iter()
-        .find(|e| e["name"] == name)
+        .find(|endpoint| endpoint["name"] == name)
 }
 
 /// The endpoints that passed their doctor probe. A model that cannot answer (no logprobs, no
@@ -335,11 +336,10 @@ fn available(args: &Args, doctor: &Value, out: &mut String) -> Result<Vec<String
 }
 
 fn methods(args: &Args, doctor: &Value) -> Result<Methods> {
-    let position = |name: &String| args.endpoints.iter().position(|e| e == name);
+    let position = |name: &String| args.endpoints.iter().position(|endpoint| endpoint == name);
     // A cascade whose endpoint is not run (or was skipped) is left out.
     let cascade = match args.cascade.as_slice() {
         [first, second] => position(first).zip(position(second)),
-        [] => None,
         _ => bail!("--cascade takes two endpoints"),
     };
     let mut names = args.endpoints.clone();
@@ -359,12 +359,8 @@ fn methods(args: &Args, doctor: &Value) -> Result<Methods> {
         .endpoints
         .iter()
         .map(|name| {
-            let fingerprint = doctor_endpoint(doctor, name)
-                .and_then(|e| e["fingerprint"].as_str())
-                .unwrap_or_default();
-            fingerprint
-                .rsplit('/')
-                .next()
+            doctor_endpoint(doctor, name)
+                .and_then(|endpoint| endpoint["fingerprint"].as_str()?.rsplit('/').next())
                 .unwrap_or_default()
                 .to_owned()
         })
@@ -390,8 +386,8 @@ async fn run(url: &str, args: &Args, cascade_pair: Option<(usize, usize)>) -> Re
             eprintln!("{} / {endpoint} ...", task.spec);
             let mut observations = evaluate(url, task.spec, endpoint, &lines)?;
             // Keep the text with each answer, so misses can be read in observations.json.
-            for (o, case) in observations.iter_mut().zip(&cases) {
-                o["item"] = case["item"].clone();
+            for (observation, case) in observations.iter_mut().zip(&cases) {
+                observation["item"] = case["item"].clone();
             }
             by_task.push(observations);
         }
@@ -400,7 +396,7 @@ async fn run(url: &str, args: &Args, cascade_pair: Option<(usize, usize)>) -> Re
         let cascade = runs[first]
             .iter()
             .zip(&runs[second])
-            .map(|(a, b)| cascade(a, b))
+            .map(|(decider, fallback)| cascade(decider, fallback))
             .collect();
         runs.push(cascade);
     }
@@ -429,7 +425,7 @@ async fn cases(task: &Task, per_side: usize, split: Split, cache: &Path) -> Resu
         .filter(|(id, _, _)| is_test(id) == (split == Split::Test))
         .collect();
     all.sort_unstable();
-    let side = |keep: bool| all.iter().filter(move |c| c.2 == keep).take(per_side);
+    let side = |keep: bool| all.iter().filter(move |case| case.2 == keep).take(per_side);
 
     Ok(side(true)
         .chain(side(false))
@@ -479,8 +475,8 @@ fn read_rows(
         let (mut text, mut label) = (None, None);
         for (name, value) in row?.get_column_iter() {
             match value {
-                Field::Str(s) if name == task.field => text = Some(s.clone()),
-                Field::Long(l) if name == "label" => label = Some(*l),
+                Field::Str(value) if name == task.field => text = Some(value.clone()),
+                Field::Long(value) if name == "label" => label = Some(*value),
                 _ => {}
             }
         }
@@ -538,27 +534,27 @@ fn cascade(first: &[Value], second: &[Value]) -> Vec<Value> {
     first
         .iter()
         .zip(second)
-        .map(|(a, b)| {
-            if verdict(a) != "unsure" {
-                return a.clone();
+        .map(|(decider, fallback)| {
+            if verdict(decider) != "unsure" {
+                return decider.clone();
             }
-            let total = elapsed(a) + elapsed(b);
-            let mut b = b.clone();
-            b["elapsed_ms"] = json!(total);
-            b
+            let total = elapsed(decider) + elapsed(fallback);
+            let mut fallback = fallback.clone();
+            fallback["elapsed_ms"] = json!(total);
+            fallback
         })
         .collect()
 }
 
-fn verdict(o: &Value) -> &str {
-    o["decision"]["verdict"]
+fn verdict(observation: &Value) -> &str {
+    observation["decision"]["verdict"]
         .as_str()
-        .filter(|_| o["error"].is_null())
+        .filter(|_| observation["error"].is_null())
         .unwrap_or("error")
 }
 
-fn elapsed(o: &Value) -> f64 {
-    o["elapsed_ms"].as_f64().unwrap_or_default()
+fn elapsed(observation: &Value) -> f64 {
+    observation["elapsed_ms"].as_f64().unwrap_or_default()
 }
 
 #[derive(Default)]
@@ -572,19 +568,19 @@ struct Score {
 
 impl Score {
     fn of<'a>(observations: impl IntoIterator<Item = &'a Value>) -> Self {
-        let mut s = Self::default();
-        for o in observations {
-            s.total += 1;
-            s.elapsed_ms += elapsed(o);
-            s.correct += u32::from(correct(o));
-            match verdict(o) {
-                "error" => s.errors += 1,
+        let mut score = Self::default();
+        for observation in observations {
+            score.total += 1;
+            score.elapsed_ms += elapsed(observation);
+            score.correct += u32::from(correct(observation));
+            match verdict(observation) {
+                "error" => score.errors += 1,
                 "unsure" => {}
-                _ => s.decided += 1,
+                _ => score.decided += 1,
             }
         }
 
-        s
+        score
     }
 
     fn share(&self) -> f64 {
@@ -609,29 +605,30 @@ impl Score {
 }
 
 /// Decided and right. `unsure` and errors count as not correct.
-fn correct(o: &Value) -> bool {
-    !matches!(verdict(o), "unsure" | "error") && o["would_keep"] == o["expected_keep"]
+fn correct(observation: &Value) -> bool {
+    !matches!(verdict(observation), "unsure" | "error")
+        && observation["would_keep"] == observation["expected_keep"]
 }
 
 /// Mean of `first - second` over paired cases, with a 95% bootstrap interval.
 // ponytail: xorshift instead of a rand dependency; 2000 resamples are plenty for a 95% interval.
 fn paired_difference(first: &[bool], second: &[bool]) -> (f64, f64, f64) {
-    let n = first.len();
+    let count = first.len();
     let mean = |indices: &mut dyn Iterator<Item = usize>| {
         let sum: i32 = indices
             .map(|i| i32::from(first[i]) - i32::from(second[i]))
             .sum();
-        f64::from(sum) / f64::from(u32::try_from(n).expect("case count fits u32"))
+        f64::from(sum) / f64::from(u32::try_from(count).expect("case count fits u32"))
     };
-    let observed = mean(&mut (0..n));
+    let observed = mean(&mut (0..count));
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut samples: Vec<f64> = (0..2000)
         .map(|_| {
-            mean(&mut (0..n).map(|_| {
+            mean(&mut (0..count).map(|_| {
                 state ^= state << 13;
                 state ^= state >> 7;
                 state ^= state << 17;
-                usize::try_from(state % n as u64).expect("index fits usize")
+                usize::try_from(state % count as u64).expect("index fits usize")
             }))
         })
         .collect();
@@ -645,13 +642,13 @@ fn paired_difference(first: &[bool], second: &[bool]) -> (f64, f64, f64) {
 fn accuracy_at(observations: &[&Value], percent: usize) -> f64 {
     let mut ranked: Vec<(f64, bool)> = observations
         .iter()
-        .map(|o| {
-            let yes = o["decision"]["probabilities"]["yes"].as_f64();
+        .map(|observation| {
+            let yes = observation["decision"]["probabilities"]["yes"].as_f64();
             // An error ranks last and counts as wrong.
             yes.map_or((-1.0, false), |yes| {
                 (
                     yes.max(1.0 - yes),
-                    (yes >= 0.5) == o["expected_keep"].as_bool().unwrap_or_default(),
+                    (yes >= 0.5) == observation["expected_keep"].as_bool().unwrap_or_default(),
                 )
             })
         })
@@ -659,7 +656,7 @@ fn accuracy_at(observations: &[&Value], percent: usize) -> f64 {
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
     let kept = (ranked.len() * percent).div_ceil(100);
     let right = ranked.iter().take(kept).filter(|(_, right)| *right).count();
-    let count = |n: usize| f64::from(u32::try_from(n).expect("count fits u32"));
+    let count = |value: usize| f64::from(u32::try_from(value).expect("count fits u32"));
 
     count(right) / count(kept)
 }
@@ -686,7 +683,7 @@ fn report(out: &mut String, methods: &Methods, runs: &[Runs], excluded: &[String
         .collect();
     let flags: Vec<Vec<bool>> = pooled
         .iter()
-        .map(|obs| obs.iter().map(|o| correct(o)).collect())
+        .map(|obs| obs.iter().copied().map(correct).collect())
         .collect();
     let reference = methods.reference;
     let reference_ms = totals[reference].mean_ms();
@@ -696,7 +693,7 @@ fn report(out: &mut String, methods: &Methods, runs: &[Runs], excluded: &[String
         "| Method | Decided | Wrong | Accuracy of decided | Correct of all | Correct vs {short} (95% CI) | Accuracy at 90% coverage | Mean time | Speed vs {short} |"
     )?;
     writeln!(out, "|{}", " --- |".repeat(9))?;
-    for (index, s) in totals.iter().enumerate().filter(|(index, _)| shown(*index)) {
+    for (index, score) in totals.iter().enumerate().filter(|(index, _)| shown(*index)) {
         let versus = if index == reference {
             "reference".to_owned()
         } else {
@@ -712,32 +709,39 @@ fn report(out: &mut String, methods: &Methods, runs: &[Runs], excluded: &[String
             out,
             "| {} | {:.0}% | {} | {} | {:.1}% | {versus} | {:.1}% | {:.0} ms | {:.1}x |",
             label(index),
-            100.0 * s.share(),
-            s.decided - s.correct,
-            s.accuracy_text(),
-            100.0 * f64::from(s.correct) / f64::from(s.total),
+            100.0 * score.share(),
+            score.decided - score.correct,
+            score.accuracy_text(),
+            100.0 * f64::from(score.correct) / f64::from(score.total),
             100.0 * accuracy_at(&pooled[index], 90),
-            s.mean_ms(),
-            reference_ms / s.mean_ms()
+            score.mean_ms(),
+            reference_ms / score.mean_ms()
         )?;
     }
     writeln!(out, "\nPer task, accuracy of decided (decided share):\n")?;
-    writeln!(out, "| Method | {} |", TASKS.map(|t| t.spec).join(" | "))?;
+    writeln!(
+        out,
+        "| Method | {} |",
+        TASKS.map(|task| task.spec).join(" | ")
+    )?;
     writeln!(out, "| --- |{}", " --- |".repeat(TASKS.len()))?;
     for (index, by_task) in runs.iter().enumerate().filter(|(index, _)| shown(*index)) {
         let cells: Vec<_> = by_task
             .iter()
             .map(Score::of)
-            .map(|s| format!("{} ({:.0}%)", s.accuracy_text(), 100.0 * s.share()))
+            .map(|score| format!("{} ({:.0}%)", score.accuracy_text(), 100.0 * score.share()))
             .collect();
         writeln!(out, "| {} | {} |", label(index), cells.join(" | "))?;
     }
     let sizes: Vec<_> = runs[0]
         .iter()
         .zip(&TASKS)
-        .map(|(obs, t)| {
-            let yes = obs.iter().filter(|o| o["expected_keep"] == true).count();
-            format!("{} {yes}/{}", t.spec, obs.len() - yes)
+        .map(|(obs, task)| {
+            let yes = obs
+                .iter()
+                .filter(|observation| observation["expected_keep"] == true)
+                .count();
+            format!("{} {yes}/{}", task.spec, obs.len() - yes)
         })
         .collect();
     // The cascade reuses endpoint observations, so its errors are already counted. A shown cascade has
@@ -746,7 +750,7 @@ fn report(out: &mut String, methods: &Methods, runs: &[Runs], excluded: &[String
         .iter()
         .enumerate()
         .filter(|(index, _)| shown(*index))
-        .map(|(_, s)| s.errors)
+        .map(|(_, score)| score.errors)
         .sum();
     writeln!(
         out,
@@ -770,8 +774,8 @@ fn summary(methods: &Methods, runs: &[Runs], args: &Args, excluded: &[String]) -
                 .iter()
                 .zip(by_task)
                 .map(|(task, obs)| {
-                    let s = Score::of(obs);
-                    (task.spec.to_owned(), json!({"cases": s.total, "decided": s.decided, "wrong": s.decided - s.correct, "errors": s.errors}))
+                    let score = Score::of(obs);
+                    (task.spec.to_owned(), json!({"cases": score.total, "decided": score.decided, "wrong": score.decided - score.correct, "errors": score.errors}))
                 })
                 .collect();
             (name.clone(), Value::Object(tasks))
@@ -788,7 +792,8 @@ fn summary(methods: &Methods, runs: &[Runs], args: &Args, excluded: &[String]) -
 }
 
 /// Whether dev/publish-bench.sh replaces the page: d3, the anchor of every run, is not excluded, and at least 2
-/// methods are left. The 27b run has one hosted model: if it is bad, the page keeps its old numbers.
+/// methods are left. The CPU and matrix runs do not use --require-reliable, so the error limit can leave d3
+/// alone; then the page keeps its old numbers. The 27b run fails first through --require-reliable.
 fn publish(methods: &Methods, excluded: &[String]) -> bool {
     !excluded.iter().any(|name| name == "d3") && methods.names.len() - excluded.len() >= 2
 }
@@ -885,12 +890,10 @@ fn hardware() -> String {
             Some(line.split_once(':')?.1.trim().to_owned())
         })
         .unwrap_or_else(|| "unknown CPU".into());
-    let lspci = Command::new("lspci")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     // None when lspci cannot run: like dev/models.sh, that keeps GPU offload.
-    let gpus: Option<Vec<_>> = lspci.ok().map(|out| {
-        out.lines()
+    let gpus: Option<Vec<_>> = Command::new("lspci").output().ok().map(|output| {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
             .filter(|line| {
                 let line = line.to_lowercase();
                 // A virtual display adapter (CI runners) has no GPU behind it, as in dev/models.sh.
@@ -935,6 +938,14 @@ mod tests {
             .err()
             .expect("the child exited before listening");
         assert!(format!("{error:#}").contains("invalid-config"));
+    }
+
+    #[test]
+    fn missing_eightball_names_the_bench_binary_that_finds_it() {
+        // The test binary lives in deps/, where cargo puts no unhashed 8ball.
+        let error = super::eightball().expect_err("no 8ball next to the test binary");
+        // A debug bench looks in target/debug, which the release build never fills.
+        assert!(format!("{error}").contains("then run target/release/bench"));
     }
 
     #[test]

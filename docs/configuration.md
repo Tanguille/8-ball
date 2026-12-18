@@ -14,7 +14,7 @@ retention_days = 90       # optional (default 90): unlabelled decisions older th
 url = "http://127.0.0.1:9931"   # required: server root. A trailing "/v1" or "/" is removed.
 kind = "systemone"              # optional: "systemone" | "decisions" | "logprob" | "rerank". Omitted = auto-detect.
 concurrency = 1                 # optional: max parallel requests. Omitted = /props total_slots if positive, else 2.
-model = "qwen-3.8-fast"         # optional: sent as "model". Required for kind logprob.
+model = "qwen-3.8-fast"         # optional: sent as "model". Required for kind logprob and decisions.
 api_key_env = "TYPESAFE_KEY"    # optional: NAME of an env var whose value is sent as "Authorization: Bearer <value>"
 max_state_chars = 2000          # optional: at least 2. Default 2000 for systemone, decisions and rerank, no limit for logprob
 timeout_secs = 20               # optional (default 20): seconds per HTTP attempt once it has a slot (a retry gets its own); waiting for a slot is not counted
@@ -44,7 +44,7 @@ ad_hoc = true                   # also learn ad-hoc questions, by their exact te
 
 `[embedder]` also accepts `api_key_env`. Set `concurrency` to a positive number. If you omit `kind`, 8-ball reads `/props` and `/v1/models` to detect the server type.
 
-The `decisions` backend sends System One questions and `model` to a hosted `/v1/decisions` API. If the hosted catalog lists each model's `endpoints`, 8-ball picks `decisions` or `logprob` for the configured `model`.
+The `decisions` backend sends System One questions and `model` to a hosted `/v1/decisions` API. Set `kind` for a hosted endpoint. `dev/hosted.sh` does this.
 
 If the first detection fails to connect, times out, or gets 502 or 503 from `/props`, the request fails. The next request tries again. If a later check fails, 8-ball keeps the known model.
 
@@ -65,9 +65,9 @@ per_minute = 30                 # optional (default 30): model re-asks per minut
 escalate = false                # optional: keep this spec's `unsure` answers
 ```
 
-When `[escalation]` exists, 8-ball re-asks every `unsure` answer on the escalation endpoint before it returns. A request's `escalate` field wins, then the spec's `escalate`, else escalation is on. Without `[escalation]`, it is always off. A remembered answer does not escalate. The escalation endpoint judges the same trimmed state that the default endpoint saw. Set its `max_state_chars` to the default endpoint's limit, or at least 3 higher. Other limits trim the state again, so one label can no longer serve both endpoints.
+When `[escalation]` exists, 8-ball re-asks every `unsure` answer on the escalation endpoint before it returns. A request's `escalate` field wins, then the spec's `escalate`, else escalation is on. Without `[escalation]`, it is always off. If the default endpoint fails, the escalation endpoint answers the request, and that counts as an escalation. A remembered answer does not escalate. When it re-asks an `unsure` answer, the escalation endpoint judges the same trimmed state that the default endpoint saw. A failover gives it the full state, which it trims to its own limit. Set its `max_state_chars` to the default endpoint's limit, or at least 3 higher. Other limits trim the state again, so one label can no longer serve both endpoints.
 
-An escalation over `per_minute` keeps the `unsure` answer. So does an escalation that fails or times out, and it logs a warning. `eightball_escalations_total` counts all three. The request deadlines also bound an escalation; see [Decisions](http-api.md#decisions).
+An escalation over `per_minute` keeps the `unsure` answer. So does an escalation that fails or times out, and it logs a warning. `eightball_escalations_total` counts all three. A failover in those cases returns the default endpoint's error. The request deadlines also bound an escalation; see [Decisions](http-api.md#decisions).
 
 The escalation endpoint is usually a chat model with `kind = "logprob"`. If the model can turn thinking off, do that. If it cannot, set `reasoning_tokens`: see [Thinking chat models](#thinking-chat-models).
 
@@ -77,10 +77,10 @@ A flag takes priority over its environment variable.
 
 | Variable | Flag | Purpose |
 | --- | --- | --- |
-| `EIGHTBALL_CONFIG` | `--config` | Configuration path for `serve` and `mcp`. For `config check`, it is the default `<path>`. |
-| `EIGHTBALL_CONFIG_TOML` | `--config-toml` | TOML text for `serve` and `mcp`. Leave `EIGHTBALL_CONFIG` unset when you use this variable. |
+| `EIGHTBALL_CONFIG` | `--config` | Configuration path for `serve`. For `config check`, it is the default `<path>`. |
+| `EIGHTBALL_CONFIG_TOML` | `--config-toml` | TOML text for `serve`. Leave `EIGHTBALL_CONFIG` unset when you use this variable. |
 | `EIGHTBALL_LISTEN` | `--listen` | `serve` listen address (default `127.0.0.1:8080`, image default `0.0.0.0:8080`) |
-| `EIGHTBALL_DB` | `--db` | SQLite path for `serve` and `mcp` (default `$XDG_STATE_HOME/8ball/8ball.db`, otherwise `$HOME/.local/state/8ball/8ball.db`) |
+| `EIGHTBALL_DB` | `--db` | SQLite path for `serve` (default `$XDG_STATE_HOME/8ball/8ball.db`, otherwise `$HOME/.local/state/8ball/8ball.db`) |
 | `EIGHTBALL_API_KEY` | `--api-key` | Bearer key for the server and the client. `serve` rejects an empty key. |
 | `EIGHTBALL_URL` | `--url` | CLI server root (default `http://127.0.0.1:8080`) |
 | `RUST_LOG` | None | Filter for the logs on stderr (default `info,rmcp=warn`) |

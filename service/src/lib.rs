@@ -7,8 +7,7 @@ use std::{
 
 use futures::future;
 use indexmap::IndexMap;
-// The JsonSchema derive expands to `schemars::` paths, so the module must be in scope too.
-use rmcp::schemars::{self, JsonSchema};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
@@ -123,6 +122,7 @@ pub struct TriageRequest {
     pub keep: Option<String>,
     /// With an [embedder] configured: judge only the `top_k` items most similar to the question.
     pub top_k: Option<usize>,
+    /// As in `decision_ask`.
     pub endpoint: Option<String>,
     /// False turns off remembered labels, exploration and reports for this request.
     #[serde(default = "learn_default")]
@@ -162,7 +162,7 @@ pub enum ServiceError {
     Store(#[from] store::StoreError),
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct QuestionsRequest {
     /// 1 to 500, default 50.
     pub limit: Option<usize>,
@@ -188,7 +188,7 @@ pub struct QuestionSummary {
 }
 /// `spec` alone selects its current version; `question` alone selects an ad-hoc question; both select an older spec
 /// version or a spec removed from the config.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct DecisionsRequest {
     pub spec: Option<String>,
     pub question: Option<String>,
@@ -341,7 +341,7 @@ struct Judgment {
 }
 
 impl Judgment {
-    /// A triage item whose judgment failed: `unsure`, not stored, never reported.
+    /// A question whose judgment failed: `unsure`, not stored, never reported.
     fn failed(question: &Question, endpoint: &str, error: &ServiceError) -> Self {
         Self {
             decision: Decision {
@@ -471,17 +471,13 @@ impl Service {
         } else {
             self.ad_hoc_question(&question_hash).await?
         };
-        let value = if matches!(question.kind, Kind::Noul { .. }) {
-            match value.as_str() {
-                "yes" | "true" => "yes".into(),
-                "no" | "false" => "no".into(),
-                _ => return Err(ServiceError::BadRequest("label must be yes or no".into())),
-            }
-        } else {
-            check_label(&question.kind, "label", &value)?;
-
-            value
+        let noul = matches!(question.kind, Kind::Noul { .. });
+        let value = match value.as_str() {
+            "true" if noul => "yes".into(),
+            "false" if noul => "no".into(),
+            _ => value,
         };
+        check_label(&question.kind, "label", &value)?;
         if !self.store.set_label(id, &value).await? {
             return Err(ServiceError::BadRequest(format!("no decision {id}")));
         }
@@ -564,15 +560,17 @@ impl Service {
             return Ok(());
         }
         let calibrated = stored.is_some();
-        let previous = stored.map_or_else(
-            || Bands::default_for(&question.kind, backend),
-            |(bands, _)| bands,
+        // A refit keeps the precision target that the last calibration was fitted to.
+        let (previous, precision) = stored.map_or_else(
+            || (Bands::default_for(&question.kind, backend), None),
+            |(bands, report)| (bands, Some(report.target)),
         );
         let response = self
-            .calibrate_question(spec, question, endpoint, None, false, Some(previous))
+            .calibrate_question(spec, question, endpoint, precision, true, Some(previous))
             .await?;
-        // A refit that keeps the bands still stores its report, so the report shows the latest examples and warnings.
-        if calibrated && !response.stored {
+        // Store changed bands, and kept ones too so the report shows the latest examples and warnings. A fit that
+        // keeps the defaults stores nothing, so `calibrated` never flips on an empty fit.
+        if calibrated || response.bands != previous {
             self.store
                 .put_calibration(&calibration_id, spec, &response.bands, &response.report)
                 .await?;
@@ -621,16 +619,10 @@ impl Service {
         &self,
         request: DecisionsRequest,
     ) -> Result<DecisionsResponse, ServiceError> {
-        let current = request
-            .spec
-            .as_deref()
-            .map(|spec| self.spec_question(spec))
-            .transpose();
         // With a question hash, a spec removed from the config still lists its decisions, which `label` refuses.
-        let current = if request.question.is_some() {
-            current.ok().flatten()
-        } else {
-            current?
+        let current = match request.spec.as_deref().map(|spec| self.spec_question(spec)) {
+            Some(Err(e)) if request.question.is_none() => return Err(e),
+            current => current.and_then(Result::ok),
         };
         let question_hash = match (&request.question, &current) {
             (Some(hash), _) => hash.clone(),
@@ -778,8 +770,8 @@ impl Service {
     }
 
     /// Fits a question's bands to its labels. With `previous` bands (an automatic refit), it uses only
-    /// answers cached under the current model, keeps a side's previous threshold when the labels cannot
-    /// set it, and stores nothing when the bands do not change.
+    /// answers cached under the current model, and keeps a side's previous threshold when the labels cannot
+    /// set it.
     async fn calibrate_question(
         &self,
         spec: Option<&str>,
@@ -844,9 +836,7 @@ impl Service {
         )
         .map_err(ServiceError::BadRequest)?;
         report.warnings.extend(warnings);
-        // An automatic refit that changes nothing stores nothing, so `calibrated` never flips on an empty fit.
-        let stored = !dry_run && previous != Some(bands);
-        if stored {
+        if !dry_run {
             self.store
                 .put_calibration(&calibration_id, spec, &bands, &report)
                 .await?;
@@ -857,7 +847,7 @@ impl Service {
             calibration_id,
             bands,
             report,
-            stored,
+            stored: !dry_run,
         })
     }
 
@@ -880,34 +870,32 @@ impl Service {
                 report.kind = Some(info.kind);
                 report.fingerprint = Some(info.fingerprint.clone());
                 report.concurrency = Some(info.concurrency);
-                if info.kind != BackendKind::Rerank {
-                    let question = Question {
-                        id: "probe".into(),
-                        instructions: "Is the sky blue on a clear day?".into(),
-                        kind: Kind::Noul { criteria: None },
-                    };
-                    let start = Instant::now();
-                    let result = endpoint
-                        .ask(
-                            "The sky is clear and blue today.",
-                            slice::from_ref(&question),
-                        )
-                        .await;
-                    let milliseconds = start.elapsed().as_millis();
-                    report.probe = Some(match result {
-                        Ok(probabilities) => json!({
-                            "verdict": verdict::verdict(
-                                &question.kind, &probabilities[0],
-                                Bands::default_for(&question.kind, info.kind)
-                            ),
-                            "p_yes": probabilities[0][0],
-                            "ms": milliseconds
-                        }),
-                        Err(e) => json!({
-                            "error": self.backend_error(name, e).to_string(), "ms": milliseconds
-                        }),
-                    });
-                }
+                let question = Question {
+                    id: "probe".into(),
+                    instructions: "Is the sky blue on a clear day?".into(),
+                    kind: Kind::Noul { criteria: None },
+                };
+                let start = Instant::now();
+                let result = endpoint
+                    .ask(
+                        "The sky is clear and blue today.",
+                        slice::from_ref(&question),
+                    )
+                    .await;
+                let milliseconds = start.elapsed().as_millis();
+                report.probe = Some(match result {
+                    Ok(probabilities) => json!({
+                        "verdict": verdict::verdict(
+                            &question.kind, &probabilities[0],
+                            Bands::default_for(&question.kind, info.kind)
+                        ),
+                        "p_yes": probabilities[0][0],
+                        "ms": milliseconds
+                    }),
+                    Err(e) => json!({
+                        "error": self.backend_error(name, e).to_string(), "ms": milliseconds
+                    }),
+                });
 
                 report
             }))
@@ -965,6 +953,14 @@ impl Service {
     }
 
     pub async fn triage(&self, request: TriageRequest) -> Result<TriageResponse, ServiceError> {
+        let spec = request.spec.clone();
+        let result = self.sort(request).await;
+        log_failure("triage", spec.as_deref(), &result);
+
+        result
+    }
+
+    async fn sort(&self, request: TriageRequest) -> Result<TriageResponse, ServiceError> {
         if request.items.len() > MAX_TRIAGE_ITEMS {
             let message = format!("at most {MAX_TRIAGE_ITEMS} items");
             return Err(ServiceError::BadRequest(message));
@@ -1000,16 +996,14 @@ impl Service {
             .reduce(|first, second| format!("{first}; {second}"));
         // Only so that stored row ids follow the item order; the output order comes from the input indices below.
         decisions.sort_by_key(|(index, _)| *index);
+        // check_label made a score's `keep` a level index.
+        let minimum = matches!(question.kind, Kind::Score { .. })
+            .then(|| keep.parse::<usize>().expect("a level index"));
         let matches = |verdict: &str| {
-            if matches!(question.kind, Kind::Score { .. }) {
-                verdict
-                    .parse::<usize>()
-                    .ok()
-                    .zip(keep.parse::<usize>().ok())
-                    .is_some_and(|(level, minimum)| level >= minimum)
-            } else {
-                verdict == keep
-            }
+            minimum.map_or_else(
+                || verdict == keep,
+                |minimum| verdict.parse::<usize>().is_ok_and(|level| level >= minimum),
+            )
         };
         // Before the split, so an explored item lands in `unsure`.
         if request.learn {
@@ -1125,19 +1119,31 @@ impl Service {
             .map(|(state, (index, text))| (index, text, state))
             .collect();
         if context.is_some() && !items.is_empty() {
-            let backend = &self.endpoints[pass.endpoint];
-            let info = within(pass.deadline, backend.info(), || {
-                BackendError(pass.passed.clone())
-            })
-            .await
-            .map_err(|e| self.backend_error(pass.endpoint, e))?;
-            if items
+            let config = &self.config.endpoints[pass.endpoint];
+            // A configured kind needs no call, so a primary that is down still reaches the failover.
+            let kind = match config.kind {
+                Some(kind) => kind,
+                None => {
+                    within(pass.deadline, self.endpoints[pass.endpoint].info(), || {
+                        BackendError(pass.passed.clone())
+                    })
+                    .await
+                    .map_err(|e| self.backend_error(pass.endpoint, e))?
+                    .kind
+                }
+            };
+            let longest = items
                 .iter()
-                .any(|(_, _, state)| backend.fitted(&info, state) != *state)
+                .map(|(_, _, state)| state.chars().count())
+                .max()
+                .unwrap_or(0);
+            if let Some(limit) = backend::state_limit(config, kind)
+                && longest > limit
             {
-                return Err(ServiceError::BadRequest(
-                    "context and item exceed the endpoint state limit; shorten the evidence".into(),
-                ));
+                return Err(ServiceError::BadRequest(format!(
+                    "context and item are {longest} characters; endpoint {} takes {limit}; shorten the evidence",
+                    pass.endpoint
+                )));
             }
         }
 
@@ -1169,19 +1175,20 @@ impl Service {
         let passed = || BackendError(pass.passed.clone());
         let vectors = match within(pass.deadline, embedder.embed(&texts), passed).await {
             Ok(vectors) => vectors,
-            Err(e) => return Ok(Some(format!("prefilter skipped: {e}"))),
+            Err(e) => {
+                // As in `backend_error`: the request fails open, so log the outage here.
+                tracing::warn!(error = %e.0, "embedding prefilter skipped");
+
+                return Ok(Some(format!("prefilter skipped: {e}")));
+            }
         };
         let mut ranked: Vec<_> = items
             .drain(..)
-            .enumerate()
-            .map(|(i, item)| (backend::embed::cosine(&vectors[0], &vectors[i + 1]), item))
+            .zip(&vectors[1..])
+            .map(|(item, vector)| (backend::embed::cosine(&vectors[0], vector), item))
             .collect();
-        ranked.sort_by(|left, right| {
-            right
-                .0
-                .total_cmp(&left.0)
-                .then_with(|| left.1.0.cmp(&right.1.0))
-        });
+        // Stable, and the items arrive in index order, so a tie keeps the earlier item.
+        ranked.sort_by(|left, right| right.0.total_cmp(&left.0));
         *items = ranked
             .into_iter()
             .take(top_k)
@@ -1192,6 +1199,14 @@ impl Service {
     }
 
     pub async fn ask(&self, request: AskRequest) -> Result<AskResponse, ServiceError> {
+        let spec = request.spec.clone();
+        let result = self.answer(request).await;
+        log_failure("ask", spec.as_deref(), &result);
+
+        result
+    }
+
+    async fn answer(&self, request: AskRequest) -> Result<AskResponse, ServiceError> {
         if request.state.trim().is_empty() {
             return Err(ServiceError::BadRequest("state must not be empty".into()));
         }
@@ -1396,22 +1411,43 @@ impl Service {
     }
 
     /// Judges before the deadline, then re-asks the `unsure` answers under the same deadline. A primary answer that
-    /// misses it fails; an escalation that misses it keeps the primary `unsure`.
+    /// misses it fails; an escalation that misses it keeps the primary `unsure`. A primary backend error before the
+    /// deadline escalates every question, and fails only if the escalation does not answer them all.
     async fn judge_escalating(
         &self,
         state: &str,
         questions: &[Question],
         pass: &Pass<'_>,
     ) -> Result<Vec<Judgment>, ServiceError> {
-        let (mut judgments, state) = within(
+        let judged = within(
             pass.deadline,
             self.judge(state, pass.spec, questions, pass.endpoint, pass.remember),
             || self.backend_error(pass.endpoint, BackendError(pass.passed.clone())),
         )
-        .await?;
-        if let Some(escalation) = pass.escalation {
-            self.escalate(&state, questions, escalation, pass, &mut judgments)
-                .await;
+        .await;
+        // A failed primary is an unsure answer with nothing in it. After the deadline, an escalation would only spend
+        // budget on calls that time out. The escalation endpoint gets the raw state, which the primary never trimmed.
+        let (mut judgments, state, failure) = match judged {
+            Ok((judgments, state)) => (judgments, state, None),
+            Err(error @ ServiceError::Backend { .. })
+                if pass.escalation.is_some() && tokio::time::Instant::now() < pass.deadline =>
+            {
+                let failed = questions
+                    .iter()
+                    .map(|question| Judgment::failed(question, pass.endpoint, &error))
+                    .collect();
+
+                (failed, state.to_owned(), Some(error))
+            }
+            Err(error) => return Err(error),
+        };
+        self.escalate(&state, questions, pass, &mut judgments).await;
+        if let Some(error) = failure
+            && judgments
+                .iter()
+                .any(|judgment| judgment.decision.error.is_some())
+        {
+            return Err(error);
         }
 
         Ok(judgments)
@@ -1420,23 +1456,24 @@ impl Service {
     /// Re-asks `unsure` answers on the escalation endpoint, about `state` as the primary endpoint saw it, so both
     /// stored rows share a state hash and one label serves both. That needs the escalation endpoint's state limit to
     /// equal the primary's or exceed it by at least 3, because a trimmed state is up to 3 characters over its limit
-    /// and anything less trims it again. Fails open: an error, a missed
-    /// deadline or a spent budget keeps the primary answer.
+    /// and anything less trims it again. Fails open: an error, a missed deadline or a spent budget keeps the primary
+    /// answer.
     async fn escalate(
         &self,
         state: &str,
         questions: &[Question],
-        escalation: &Escalation,
         pass: &Pass<'_>,
         judgments: &mut [Judgment],
     ) {
+        let Some(escalation) = pass.escalation else {
+            return;
+        };
         let name = escalation.endpoint.as_str();
+        // A remembered verdict is a label, which is never `unsure`, so it does not escalate.
         let mut unsure: Vec<usize> = judgments
             .iter()
             .enumerate()
-            .filter(|(_, judgment)| {
-                judgment.decision.verdict == "unsure" && !judgment.decision.remembered
-            })
+            .filter(|(_, judgment)| judgment.decision.verdict == "unsure")
             .map(|(index, _)| index)
             .collect();
         let (granted, granted_in) = {
@@ -1448,6 +1485,21 @@ impl Service {
                 unsure.len(),
             );
             (granted, window.0)
+        };
+        // A failover fails unless every question is answered, so a partial grant would only buy answers to discard.
+        let failover = judgments
+            .iter()
+            .any(|judgment| judgment.decision.error.is_some());
+        let granted = if failover && granted < unsure.len() {
+            refund(
+                &mut self.escalations.lock().expect("escalation budget"),
+                granted_in,
+                granted,
+            );
+
+            0
+        } else {
+            granted
         };
         if granted < unsure.len() {
             self.metrics
@@ -1461,19 +1513,16 @@ impl Service {
             .iter()
             .map(|&index| questions[index].clone())
             .collect();
-        let escalated = match within(
+        // `backend_error` logs a backend failure.
+        let Ok((escalated, _)) = within(
             pass.deadline,
             self.judge(state, pass.spec, &asked, name, pass.remember),
             || self.backend_error(name, BackendError(pass.passed.clone())),
         )
         .await
-        {
-            Ok((escalated, _)) => escalated,
-            Err(error) => {
-                tracing::warn!(%error, "escalation failed; keeping the unsure answer");
-                self.metrics.record_escalation(name, "error", unsure.len());
-                return;
-            }
+        else {
+            self.metrics.record_escalation(name, "error", unsure.len());
+            return;
         };
         // A cached answer made no model call, so it gives its grant back.
         let cached = escalated
@@ -1573,12 +1622,7 @@ impl Service {
             .iter_mut()
             .flat_map(|judgment| mem::take(&mut judgment.fresh))
             .collect();
-        let ids = if rows.is_empty() {
-            Vec::new()
-        } else {
-            self.store.insert_many(rows).await?
-        };
-        let mut ids = ids.into_iter();
+        let mut ids = self.store.insert_many(rows).await?.into_iter();
 
         Ok(judgments
             .into_iter()
@@ -1597,6 +1641,16 @@ impl Service {
                 judgment.decision
             })
             .collect())
+    }
+}
+
+/// Logs a failed ask or triage, which REST and MCP only return to the caller. `backend_error` has logged a backend
+/// error already. Never log the state, context or instructions: these messages name at most ids, labels and options.
+fn log_failure<T>(request: &str, spec: Option<&str>, result: &Result<T, ServiceError>) {
+    if let Err(error) = result
+        && !matches!(error, ServiceError::Backend { .. })
+    {
+        tracing::warn!(request, spec = spec.unwrap_or("ad-hoc"), %error, "request failed");
     }
 }
 

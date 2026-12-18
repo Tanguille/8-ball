@@ -1,7 +1,7 @@
-use serde_json::{Value, json};
+use serde_json::json;
 
 use domain::verdict;
-use service::{AskRequest, Service, TriageRequest};
+use service::{AskRequest, TriageRequest};
 
 #[path = "utils/common.rs"]
 mod common;
@@ -9,7 +9,7 @@ mod common;
 async fn fixture(
     ad_hoc: bool,
 ) -> (
-    std::sync::Arc<Service>,
+    std::sync::Arc<service::Service>,
     store::Store,
     wiremock::MockServer,
     tempfile::TempDir,
@@ -19,7 +19,7 @@ async fn fixture(
     ))
     .await
 }
-fn request(state: &str) -> Value {
+fn request(state: &str) -> serde_json::Value {
     json!({"spec":"greeting","state":state})
 }
 #[tokio::test]
@@ -58,56 +58,48 @@ async fn rejects_unknown_spec_and_mixed_question_sources() {
     let both: TriageRequest = serde_json::from_value(json!({"items":["hi"],"spec":"greeting","question":{"id":"q","type":"noul","instructions":"Greeting?"}})).unwrap();
     let both = service.triage(both).await.unwrap_err().to_string();
     assert!(both.contains("use spec or ad-hoc questions, not both"));
-    let unknown: TriageRequest =
-        serde_json::from_value(json!({"items":["hi"],"spec":"unknown"})).unwrap();
-    let unknown = service.triage(unknown).await.unwrap_err().to_string();
-    assert!(unknown.contains("unknown spec unknown; configured specs: greeting, greeting-copy"));
 }
 #[tokio::test]
 async fn spec_uses_bands_but_ad_hoc_uses_defaults() {
-    spec_bands_and_ad_hoc_defaults(false).await;
-}
-#[tokio::test]
-async fn ad_hoc_question_with_a_spec_text_keeps_its_own_calibration() {
-    // The ad-hoc question shares the spec's stored text, so it is learnable, but its calibration key differs.
-    spec_bands_and_ad_hoc_defaults(true).await;
-}
-async fn spec_bands_and_ad_hoc_defaults(learning_ad_hoc: bool) {
-    let (service, store, mock, _dir) = fixture(learning_ad_hoc).await;
-    let question = common::greeting();
-    let calibration_id = verdict::calibration_id(
-        &verdict::question_hash(&question),
-        domain::config::BackendKind::Systemone,
-        &mock.uri(),
-    );
-    let report = verdict::Report {
-        examples: 40,
-        decided: 0,
-        correct: 0,
-        precision: 0.0,
-        coverage: 0.0,
-        target: 0.95,
-        warnings: vec![],
-    };
-    store
-        .put_calibration(
-            &calibration_id,
-            Some("greeting"),
-            &verdict::Bands::Noul {
-                yes_at: 1.01,
-                no_at: -0.01,
-            },
-            &report,
-        )
-        .await
-        .unwrap();
-    let spec = common::ask(&service, request("hi")).await;
-    assert!(spec.calibrated);
-    assert_eq!(spec.verdict, "unsure");
-    let adhoc = common::ask(&service, json!({"state":"hi","questions":[question]})).await;
-    assert!(!adhoc.calibrated);
-    assert!(!adhoc.cached);
-    assert_eq!(adhoc.verdict, "yes");
+    // With `learning.ad_hoc`, the ad-hoc question shares the spec's stored text, so it is learnable, but its
+    // calibration key differs.
+    for learning_ad_hoc in [false, true] {
+        let (service, store, mock, _dir) = fixture(learning_ad_hoc).await;
+        let question = common::greeting();
+        let calibration_id = verdict::calibration_id(
+            &verdict::question_hash(&question),
+            domain::config::BackendKind::Systemone,
+            &mock.uri(),
+        );
+        let report = verdict::Report {
+            examples: 40,
+            decided: 0,
+            correct: 0,
+            precision: 0.0,
+            coverage: 0.0,
+            target: 0.95,
+            warnings: vec![],
+        };
+        store
+            .put_calibration(
+                &calibration_id,
+                Some("greeting"),
+                &verdict::Bands::Noul {
+                    yes_at: 1.01,
+                    no_at: -0.01,
+                },
+                &report,
+            )
+            .await
+            .unwrap();
+        let spec = common::ask(&service, request("hi")).await;
+        assert!(spec.calibrated);
+        assert_eq!(spec.verdict, "unsure");
+        let adhoc = common::ask(&service, json!({"state":"hi","questions":[question]})).await;
+        assert!(!adhoc.calibrated, "ad_hoc {learning_ad_hoc}");
+        assert!(!adhoc.cached, "ad_hoc {learning_ad_hoc}");
+        assert_eq!(adhoc.verdict, "yes");
+    }
 }
 
 #[tokio::test]

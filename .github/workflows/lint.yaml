@@ -35,11 +35,7 @@ jobs:
             run: markdownlint-cli2 '**/*.md'
           - name: helm
             tool: aqua:helm/helm
-            run: |
-              # A fresh runner has no Helm repos, and dependency build only downloads from added ones.
-              helm repo add bjw-s https://bjw-s-labs.github.io/helm-charts
-              helm dependency build charts/eightball
-              helm lint charts/eightball
+            run: helm dependency build charts/eightball && helm lint charts/eightball
           - name: gitleaks
             tool: aqua:gitleaks/gitleaks
             run: gitleaks git --redact --verbose

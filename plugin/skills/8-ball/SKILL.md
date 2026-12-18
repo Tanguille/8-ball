@@ -22,7 +22,7 @@ Check the server instructions for available specs. Call `decision_ask` with `{"s
 Ask one judgment per question. Put instructions in the question and the evidence in `state`. Use code for exact rules and permission checks. Use the normal workflow for long documents and text generation.
 
 - Use `noul` for yes/no. For `choice`, give `criteria` as a map of option names to descriptions. For `score`, supply level descriptions in order from lowest to highest. The verdict is a zero-based index.
-- Use `decision_triage` for up to 64 items with one `spec` or one inline `question`. Use `keep` for the option or minimum score to keep (default `yes` for noul). Optional shared `context` plus each item must fit the endpoint's state limit.
+- Use `decision_triage` for up to 64 items with one `spec` or one inline `question`. Use `keep` for the option or minimum score to keep (default `yes` for noul). Optional shared `context` plus each item must fit the state limit in the server instructions.
 - On `unsure` or an error, do the normal work. In triage, `rejected` contains judged items. The indices in `prefiltered` were never judged. Review them when a miss matters.
 - When a decision requests `report: true`, do the work. Use `decision_label` with the saved decision id and the observed answer if the outcome establishes it. For matters of taste, the user supplies the label.
 

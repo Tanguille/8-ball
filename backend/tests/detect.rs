@@ -146,7 +146,7 @@ async fn missing_architecture_requires_explicit_kind() {
             .await
             .unwrap_err()
             .to_string()
-            .contains("set kind")
+            .contains("old: /v1/models lists no decisions model; set kind in config")
     );
 }
 #[tokio::test]

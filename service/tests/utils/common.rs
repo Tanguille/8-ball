@@ -3,7 +3,7 @@
     reason = "each test crate uses its own subset of these helpers"
 )]
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use sqlx::Connection;
@@ -13,7 +13,7 @@ use domain::verdict;
 use service::Service;
 use store::Store;
 
-/// A fresh store in a temporary directory, which the store lives in.
+/// A fresh store and the temporary directory that holds it.
 pub async fn store() -> (Store, tempfile::TempDir) {
     let directory = tempfile::Builder::new().prefix("8ball-").tempdir().unwrap();
     let store = Store::open(&directory.path().join("db.sqlite"))
@@ -136,7 +136,7 @@ pub async fn systemone() -> MockServer {
             let response =
                 wiremock::ResponseTemplate::new(200).set_body_json(json!({"answers":answers}));
             if state.starts_with("slow-") {
-                response.set_delay(Duration::from_secs(5))
+                response.set_delay(std::time::Duration::from_secs(5))
             } else {
                 response
             }

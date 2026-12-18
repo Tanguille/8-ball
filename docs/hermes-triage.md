@@ -1,6 +1,6 @@
-# GitOps digest observation pilot
+# GitOps digest triage with Hermes
 
-Use 8-ball to estimate which digest candidates merit deeper investigation. A candidate is one item in the digest. Hermes still receives every candidate. This pilot does not install a plugin, create or edit cron jobs, change profiles, or suppress work.
+Use 8-ball to estimate which digest candidates merit deeper investigation. A candidate is one item in the digest. Hermes calls 8-ball over MCP. Until a labeled holdout shows that the verdicts are good, let Hermes investigate every candidate. This guide does not install a plugin, create or edit cron jobs, change profiles, or suppress work.
 
 ## A reviewed decision spec
 
@@ -26,32 +26,9 @@ Instructions stay in the reviewed spec. Supply compact, current evidence. Do not
 
 [Decisions](http-api.md#decisions) explains how 8-ball judges `context`. [MCP tools](http-api.md#mcp-tools) lists the response fields, and [CLI](cli.md) explains how `8ball triage` splits more than 64 items.
 
-Do not interpret a prefiltered item as a confident rejection. Items with identical serialized state share one decision, and each keeps its own index. This pilot never sets `top_k`, because you must judge every candidate to measure missed candidates.
+Do not interpret a prefiltered item as a confident rejection. Items with identical serialized state share one decision, and each keeps its own index. Do not set `top_k` here, because you must judge every candidate to measure missed candidates.
 
-## Observe without filtering
-
-The collector (your code that gathers candidates) supplies a UTF-8 JSON snapshot with `context` and `items`. Each item includes its source ids and URLs. Fetch the current inventory first. Keep the snapshot that each run used. Source collection and exact version and id comparisons stay in ordinary code.
-
-```sh
-umask 077
-export EIGHTBALL_URL=http://127.0.0.1:8080
-# Export EIGHTBALL_API_KEY if the server requires it.
-8ball observe --spec gitops-investigate \
-  --input examples/hermes/snapshot.json \
-  --observations /tmp/8ball-gitops-run.jsonl
-```
-
-Choose a new observation path for every run. If the input is valid and the write succeeds, the command creates a new file with mode 0600. It never overwrites an existing file. The file contains one JSONL record: `observed_at_unix_ms` (Unix milliseconds), spec, endpoint override, original snapshot, duration, complete response, and any error.
-
-If the input is missing, unreadable, or invalid, the command creates no observation file. The error appears in the stdout payload as `context.input_error`. A write failure appears as `context.observation_error` and can leave a partial file. Observation files contain raw input text. Keep these files private. Apply your own retention policy.
-
-The final stdout line contains `wakeAgent: true`. If the input is valid, `context.snapshot` contains the entire original snapshot. Model rejections, `unsure` results, HTTP failures, and observation write failures never remove candidates. An HTTP failure appears as `context.decision_error`.
-
-If `context.input_error` is present, `context.snapshot` is absent. The same holds for JSON that parsed but is not valid. In this case, Hermes must fetch valid evidence and must not conclude that there were no changes. The model verdicts stay in the observation file, outside the evidence that Hermes receives, to reduce evaluation bias.
-
-Report the outcomes so that 8-ball learns. The decision ids and `report` flags are in the `result` of the observation file. After Hermes investigates, label each candidate that has `report: true` with `decision_label` or `8ball label`. The label is `yes` if investigating was worthwhile, else `no`.
-
-Hermes supports pre-check scripts through its [native cron `script` interface](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron/#skipping-the-agent-entirely-wakeagent). A future approved installation can use a wrapper that collects a fresh snapshot, chooses a unique output path, and then invokes `8ball observe`. The short `examples/hermes/gitops-observe.sh` launcher executes the CLI. It contains no HTTP or decision logic. Hermes accepts a script file as the `script` value, not a shell command.
+Report the outcomes so that 8-ball learns. After Hermes investigates, label each candidate whose decision has `report: true` with `decision_label` or `8ball label`. The label is `yes` if investigating was worthwhile, else `no`.
 
 ## Replay a separate labeled holdout
 
@@ -89,4 +66,4 @@ Read these report fields:
 
 Ratios with zero denominators are `null`.
 
-Before you propose enforcement, compare these results with measured Hermes calls, latency, and token usage. If you enable filtering later, `unsure` and error outcomes must keep the normal workflow. Incomplete or stale source evidence must not count as a negative decision. This pilot introduces no automatic promotion threshold.
+Before you propose enforcement, compare these results with measured Hermes calls, latency, and token usage. If you enable filtering later, `unsure` and error outcomes must keep the normal workflow. Incomplete or stale source evidence must not count as a negative decision. This guide sets no automatic promotion threshold.

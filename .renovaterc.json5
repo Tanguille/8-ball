@@ -35,7 +35,7 @@
     },
     {
       // Merge the llama.cpp image bump without approval once the PR checks pass.
-      // The preset uses branch automerge, which skips the PR and so skips the PR-only lint workflow.
+      // The preset uses branch automerge, which skips the PR and so the PR-only CI (live tests, benchmark gate) and lint workflows.
       matchFileNames: [
         'dev/compose.yaml',
       ],

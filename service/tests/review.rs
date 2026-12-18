@@ -1,4 +1,4 @@
-use serde_json::{Value, json};
+use serde_json::json;
 
 use service::{DecisionsRequest, QuestionsRequest, ReviewRequest, Service};
 
@@ -85,7 +85,7 @@ async fn questions_review_and_label_close_the_loop() {
     assert!(review.decisions.iter().all(|item| item.id != invoice.id));
 
     // The full list over REST shows the label and the answer by label name.
-    let response: Value = reqwest::Client::new()
+    let response: serde_json::Value = reqwest::Client::new()
         .post(format!("{url}/v1/decisions"))
         .json(&json!({"spec":"greeting"}))
         .send()

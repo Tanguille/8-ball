@@ -138,22 +138,57 @@ async fn choice_prints_billing() {
     let body: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(body["results"][0]["verdict"], "billing");
 }
-#[test]
-fn dead_server_exits_four() {
-    let output = Command::new(env!("CARGO_BIN_EXE_8ball"))
+#[tokio::test]
+async fn cli_passes_key_and_reports_unauthorized_status() {
+    let (service, _store, _mock, _dir) = common::d3("").await;
+    let url = common::serve(service, Some("k")).await;
+    for key in [None, Some("k")] {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_8ball"));
+        command
+            .args(["ask", "noul", "Greeting?", "--state", "hi", "--url", &url])
+            .env_remove("EIGHTBALL_API_KEY");
+        if let Some(key) = key {
+            command.args(["--api-key", key]);
+        }
+        let output = command.output().await.unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(if key.is_some() { 0 } else { 4 }),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if key.is_none() {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("401"));
+        }
+    }
+}
+#[tokio::test]
+async fn refuses_redirects_without_forwarding_credentials() {
+    let destination = MockServer::start().await;
+    let server = MockServer::start().await;
+    Mock::given(matchers::method("POST"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", destination.uri()))
+        .mount(&server)
+        .await;
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_8ball"))
         .args([
             "ask",
             "noul",
             "Greeting?",
             "--state",
             "hi",
+            "--api-key",
+            "k",
             "--url",
-            "http://127.0.0.1:9",
+            &server.uri(),
         ])
         .output()
+        .await
         .unwrap();
-    assert_eq!(output.status.code(), Some(4));
-    assert!(output.stderr.starts_with(b"8ball:"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
+    assert!(stderr.contains("HTTP 302"), "{stderr}");
+    assert!(destination.received_requests().await.unwrap().is_empty());
 }
 #[test]
 fn invalid_arguments_exit_two() {
@@ -203,6 +238,41 @@ fn invalid_arguments_exit_two() {
             Some(2),
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+#[test]
+fn serve_reads_every_config_source_and_names_a_database_that_cannot_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = "default='d3'\n[endpoints.d3]\nurl='http://127.0.0.1:9'";
+    let config_path = directory.path().join("8ball.toml");
+    std::fs::write(&config_path, config).unwrap();
+    // A path under a file, so the database cannot open. Serve fails there, after it loaded the config.
+    let database_path = config_path.join("db.sqlite");
+    for (args, variable) in [
+        (&["--config", config_path.to_str().unwrap()][..], None),
+        (&["--config-toml", config], None),
+        (&[], Some(config)),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_8ball"));
+        command
+            .arg("serve")
+            .args(args)
+            .arg("--db")
+            .arg(&database_path)
+            .env_remove("EIGHTBALL_CONFIG")
+            .env_remove("EIGHTBALL_CONFIG_TOML")
+            // An empty config home, so a source that is not read cannot fall back to a real config.
+            .env("XDG_CONFIG_HOME", directory.path());
+        if let Some(text) = variable {
+            command.env("EIGHTBALL_CONFIG_TOML", text);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(4), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&database_path.display().to_string()),
+            "{args:?}: {stderr}"
         );
     }
 }

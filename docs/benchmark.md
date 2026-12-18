@@ -62,11 +62,11 @@ To run it yourself (the 27B model is a 19 GB download):
 dev/models.sh up
 dev/models.sh bench
 cargo build --release -p cli -p bench
-cargo run --release -p bench                 # test split, 200 cases per answer and task
-cargo run --release -p bench -- --split dev  # to try a question change
+target/release/bench              # test split, 200 cases per answer and task
+target/release/bench --split dev  # to try a question change
 ```
 
-The `bench` crate prints these tables, with your hardware and the model files. It uses the `8ball` binary from the same build. It saves each answer, with its text, to `target/bench/observations.json`, the counts per task to `target/bench/summary.json`, and the tables for the published page to `target/bench/page.md`. `cargo run -p bench -- --help` lists the options: other endpoints, a cascade, extra configuration, and `--baseline` to compare with an earlier `summary.json`.
+The `bench` crate prints these tables, with your hardware and the model files. It uses the `8ball` binary from the same build. It saves each answer, with its text, to `target/bench/observations.json`, the counts per task to `target/bench/summary.json`, and the tables for the published page to `target/bench/page.md`. `target/release/bench --help` lists the options: other endpoints, a cascade, extra configuration, and `--baseline` to compare with an earlier `summary.json`.
 
 ## Decider Flash v1.3
 

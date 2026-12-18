@@ -1,7 +1,5 @@
 use serde_json::json;
 
-use service::AskRequest;
-
 #[path = "utils/common.rs"]
 mod common;
 
@@ -37,7 +35,7 @@ async fn ad_hoc_decision_has_bounded_labels_and_openmetrics_type() {
 #[tokio::test]
 async fn backend_errors_are_counted() {
     let (service, _store, _mock, _dir) = app().await;
-    let request: AskRequest = serde_json::from_value(
+    let request: service::AskRequest = serde_json::from_value(
         json!({"state":"fail","questions":[{"id":"q","type":"noul","instructions":"Greeting?"}]}),
     )
     .unwrap();

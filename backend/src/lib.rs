@@ -152,29 +152,20 @@ impl Endpoint {
                 .await
                 .map_err(timed_out)?;
             let status = response.status();
-            // An HTTP-date counts as too long: reading it would need a date crate.
-            let retry_after =
-                response
+            // One retry: a short 429 after its wait, and a 502 or 503, which a hosted gateway may answer from another
+            // upstream the next time. A Retry-After date is not retried: reading it would need a date crate.
+            let wait = match status {
+                StatusCode::TOO_MANY_REQUESTS => response
                     .headers()
                     .get(reqwest::header::RETRY_AFTER)
-                    .map_or(MIN_RETRY, |value| {
-                        value
-                            .to_str()
-                            .ok()
-                            .and_then(|text| text.trim().parse().ok())
-                            .map_or(Duration::MAX, Duration::from_secs)
-                            .max(MIN_RETRY)
-                    });
-            let text = response.text().await.map_err(timed_out)?;
-            drop(permit);
-            // One retry: a short 429 after its wait, and a 502 or 503, which a hosted gateway may answer from another upstream the next time.
-            let wait = match status {
-                StatusCode::TOO_MANY_REQUESTS if retry_after <= MAX_RETRY_AFTER => {
-                    Some(retry_after)
-                }
+                    .map_or(Some(0), |value| value.to_str().ok()?.trim().parse().ok())
+                    .map(|secs| Duration::from_secs(secs).max(MIN_RETRY))
+                    .filter(|wait| *wait <= MAX_RETRY_AFTER),
                 status if answers_soon(status) => Some(MIN_RETRY),
                 _ => None,
             };
+            let text = response.text().await.map_err(timed_out)?;
+            drop(permit);
             match wait {
                 Some(wait) if !retried => {
                     retried = true;
@@ -202,11 +193,11 @@ impl Endpoint {
         let Some(per_minute) = self.config.requests_per_minute else {
             return;
         };
+        // Book the next slot only after the wait, under the lock: a request cancelled while it waits (a deadline, a
+        // client that left) then leaves without holding a slot. The tokio mutex is FIFO, so turns keep arrival order.
         let mut next = self.next_request.lock().await;
-        let start = (*next).max(Instant::now());
-        *next = start + Duration::from_secs(60) / per_minute.get();
-        drop(next);
-        tokio::time::sleep_until(start).await;
+        tokio::time::sleep_until(*next).await;
+        *next = Instant::now() + Duration::from_secs(60) / per_minute.get();
     }
 
     async fn detect(&self, refresh: bool) -> Result<Info, BackendError> {
@@ -236,20 +227,7 @@ impl Endpoint {
                 ))
             })?;
             let data = models["data"].as_array().map_or(&[][..], Vec::as_slice);
-            // A hosted catalog lists the endpoints that each model serves.
-            let served = |endpoint: &str| {
-                data.iter().any(|model| {
-                    model["id"].as_str() == self.config.model.as_deref()
-                        && model["endpoints"]
-                            .as_array()
-                            .is_some_and(|endpoints| endpoints.iter().any(|e| e == endpoint))
-                })
-            };
-            if served("decisions") {
-                BackendKind::Decisions
-            } else if served("chat/completions") {
-                BackendKind::Logprob
-            } else if data.iter().any(|model| {
+            if data.iter().any(|model| {
                 model["architecture"]["output_modalities"]
                     .as_array()
                     .is_some_and(|modes| modes.iter().any(|mode| mode == "decisions"))
@@ -261,7 +239,7 @@ impl Endpoint {
                 BackendKind::Logprob
             } else {
                 return Err(BackendError(format!(
-                    "cannot detect kind of {}: no decisions model and no `model` set; set kind in config",
+                    "cannot detect kind of {}: /v1/models lists no decisions model; set kind in config",
                     self.name
                 )));
             }
@@ -294,12 +272,7 @@ impl Endpoint {
 
     #[must_use]
     pub fn fitted(&self, info: &Info, state: &str) -> String {
-        let maximum = self.config.max_state_chars.or(match info.kind {
-            BackendKind::Systemone | BackendKind::Decisions | BackendKind::Rerank => Some(2000),
-            BackendKind::Logprob => None,
-        });
-
-        fit(state, maximum)
+        fit(state, state_limit(&self.config, info.kind))
     }
 
     /// Ask all questions about an already-fitted state.
@@ -321,7 +294,7 @@ impl Endpoint {
 }
 
 /// Keeps the first 500 characters of the body.
-pub(crate) fn http_error(status: StatusCode, text: &str, hint: &str) -> BackendError {
+fn http_error(status: StatusCode, text: &str, hint: &str) -> BackendError {
     let text: String = text.chars().take(500).collect();
 
     BackendError(format!("HTTP {status}: {text}{hint}"))
@@ -334,9 +307,18 @@ pub fn authed(request: RequestBuilder, key: Option<&str>) -> RequestBuilder {
     }
 }
 
-/// Keep the first and last maximum/2 characters (chars, not bytes), joined by "\n…\n".
+/// The most state characters that an endpoint takes: `max_state_chars`, else 2000 for every kind but logprob, which
+/// has no limit.
 #[must_use]
-pub fn fit(state: &str, maximum: Option<usize>) -> String {
+pub fn state_limit(config: &EndpointConfig, kind: BackendKind) -> Option<usize> {
+    config.max_state_chars.or(match kind {
+        BackendKind::Systemone | BackendKind::Decisions | BackendKind::Rerank => Some(2000),
+        BackendKind::Logprob => None,
+    })
+}
+
+/// Keep the first and last maximum/2 characters (chars, not bytes), joined by "\n…\n".
+fn fit(state: &str, maximum: Option<usize>) -> String {
     let Some(maximum) = maximum else {
         return state.into();
     };

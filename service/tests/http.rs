@@ -1,7 +1,7 @@
 use reqwest::Client;
 use serde_json::{Value, json};
 
-#[path = "../../service/tests/utils/common.rs"]
+#[path = "utils/common.rs"]
 mod common;
 
 async fn app(key: Option<&str>) -> (String, wiremock::MockServer, tempfile::TempDir) {
@@ -11,6 +11,57 @@ async fn app(key: Option<&str>) -> (String, wiremock::MockServer, tempfile::Temp
 }
 fn ask() -> Value {
     json!({"state":"hi","questions":[{"id":"q","type":"noul","instructions":"Greeting?"}]})
+}
+#[tokio::test]
+async fn noul_ask_returns_probabilities_and_verdict() {
+    let (url, _mock, _dir) = app(None).await;
+    let response = Client::new()
+        .post(format!("{url}/v1/ask"))
+        .json(&ask())
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["results"][0]["verdict"], "yes");
+    assert_eq!(body["results"][0]["probabilities"]["yes"], 0.97);
+    assert!((body["results"][0]["probabilities"]["no"].as_f64().unwrap() - 0.03).abs() < 1e-9);
+    assert!(body["results"][0]["id"].as_i64().unwrap() > 0);
+    assert_eq!(body["results"][0]["cached"], false);
+    assert_eq!(body["results"][0]["calibrated"], false);
+}
+#[tokio::test]
+async fn backend_failure_is_502() {
+    let (url, _mock, _dir) = app(None).await;
+    let response = Client::new()
+        .post(format!("{url}/v1/ask"))
+        .json(&json!({"state":"fail","questions":[{"id":"q","type":"noul","instructions":"Greeting?"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 502);
+    assert!(
+        response.json::<Value>().await.unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .contains("500")
+    );
+}
+#[tokio::test]
+async fn empty_questions_or_blank_state_is_400() {
+    let (url, _mock, _dir) = app(None).await;
+    for body in [
+        json!({"state":"hi","questions":[]}),
+        json!({"state":" \n","questions":[{"id":"q","type":"noul","instructions":"Greeting?"}]}),
+    ] {
+        let response = Client::new()
+            .post(format!("{url}/v1/ask"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "{body}");
+    }
 }
 #[tokio::test]
 async fn bearer_required_for_rest_and_mcp() {
@@ -73,29 +124,6 @@ async fn health_metrics_and_oauth_probes_are_public() {
     assert!(response.json::<Value>().await.unwrap()["error"].is_string());
 }
 #[tokio::test]
-async fn cli_passes_key_and_reports_unauthorized_status() {
-    let (url, _mock, _dir) = app(Some("k")).await;
-    for key in [None, Some("k")] {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_8ball"));
-        command
-            .args(["ask", "noul", "Greeting?", "--state", "hi", "--url", &url])
-            .env_remove("EIGHTBALL_API_KEY");
-        if let Some(key) = key {
-            command.args(["--api-key", key]);
-        }
-        let output = command.output().await.unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(if key.is_some() { 0 } else { 4 }),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        if key.is_none() {
-            assert!(String::from_utf8_lossy(&output.stderr).contains("401"));
-        }
-    }
-}
-#[tokio::test]
 async fn keyless_server_accepts_empty_bearer_header() {
     let (url, _mock, _dir) = app(None).await;
     let response = Client::new()
@@ -136,4 +164,24 @@ async fn keyless_server_rejects_other_hosts() {
         .unwrap();
     assert_eq!(health.status(), 200);
     assert_eq!(health.text().await.unwrap(), "ok");
+}
+#[tokio::test]
+async fn bearer_scheme_is_case_insensitive() {
+    let (url, _mock, _dir) = app(Some("k")).await;
+    let response = Client::new()
+        .post(format!("{url}/v1/questions"))
+        .header("Authorization", "bearer k")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let other_scheme = Client::new()
+        .post(format!("{url}/v1/questions"))
+        .header("Authorization", "Basic k")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_scheme.status(), 401);
 }

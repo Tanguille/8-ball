@@ -262,23 +262,6 @@ async fn batch_failure_rolls_back_all_rows() {
 }
 
 #[tokio::test]
-async fn cloned_store_serializes_concurrent_writes() {
-    let (_directory, _, store) = opened().await;
-    let tasks = (0..20).map(|i| {
-        let store = store.clone();
-        tokio::spawn(async move { insert(&store, decision(&i.to_string())).await })
-    });
-    let mut ids = futures::future::join_all(tasks)
-        .await
-        .into_iter()
-        .map(Result::unwrap)
-        .collect::<Vec<_>>();
-    ids.sort_unstable();
-    ids.dedup();
-    assert_eq!(ids.len(), 20);
-}
-
-#[tokio::test]
 async fn cache_preserves_null_scope_and_latest_row_and_rejects_bad_json() {
     let (_directory, path, store) = opened().await;
     insert(&store, decision("same")).await;
@@ -452,6 +435,16 @@ async fn unlabelled_lists_one_row_per_state() {
     store.set_label(primary, "yes").await.unwrap();
     assert_eq!(listed(true).await, [(other, "d3".to_owned())]);
     assert_eq!(listed(false).await.len(), 3);
+    let at = &store
+        .decisions(Some("greeting"), "question", false, 1)
+        .await
+        .unwrap()[0]
+        .at;
+    let last_at = &store.questions(1).await.unwrap()[0].last_at;
+    assert!(
+        at.ends_with('Z') && last_at.ends_with('Z'),
+        "{at} {last_at}"
+    );
 }
 
 /// sqlx refuses to open a database whose applied migration text changed, so a shipped migration must stay

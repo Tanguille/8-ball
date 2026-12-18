@@ -67,21 +67,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Keyed on the model URLs only, as in ci.yaml.
-      - id: models
-        run: echo "key=$(grep -o 'https://huggingface[^"]*' dev/compose.yaml | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/8ball-models
-          key: models-${{ steps.models.outputs.key }}
-          restore-keys: models-
-      - run: cargo build --release -p cli -p bench
-      - run: dev/models.sh up
       # A provider's free tier can allow 1,000 requests an hour: the 27b run takes about 560 at 30 a minute, the matrix
       # about 280 per model at 16 a minute.
       # A provider outage, or a model missing from its list tonight, is not a regression in 8-ball: the run is skipped
-      # with a warning instead of failing, and the later steps (baseline save, publish) follow the skip.
+      # with a warning instead of failing. This step runs first, so a skipped run spends no time on the build or the
+      # models cache, and the later steps (build, baseline save, publish) follow the skip.
       - name: Hosted endpoints
         id: endpoints
         env:
@@ -117,6 +107,22 @@ jobs:
           [ -n "$endpoints" ] || skip "The provider lists no usable model"
           echo "ENDPOINTS=d3,$endpoints" >> "$GITHUB_ENV"
           echo "Hosted endpoints: $endpoints"
+      - if: env.SKIP != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Keyed on the model URLs only, as in ci.yaml.
+      - id: models
+        if: env.SKIP != 'true'
+        run: echo "key=$(grep -o 'https://huggingface[^"]*' dev/compose.yaml | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - if: env.SKIP != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/8ball-models
+          key: models-${{ steps.models.outputs.key }}
+          restore-keys: models-
+      - if: env.SKIP != 'true'
+        run: cargo build --release -p cli -p bench
+      - if: env.SKIP != 'true'
+        run: dev/models.sh up
       # The last saved run of this mode is the baseline.
       - if: env.SKIP != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -172,7 +178,7 @@ jobs:
         with:
           path: baseline
           key: ${{ env.BASELINE_PREFIX }}-${{ github.run_id }}
-      - if: always()
+      - if: always() && env.SKIP != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-${{ env.MODE }}

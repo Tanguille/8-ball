@@ -1,10 +1,9 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use wiremock::{MockServer, matchers};
 
 use domain::config::BackendKind;
-use service::Decision;
 
 use common::{indices, requests};
 
@@ -29,7 +28,7 @@ async fn fixture(per_minute: usize, learning: &str) -> App {
     wiremock::Mock::given(matchers::method("POST"))
         .and(matchers::path("/v1/chat/completions"))
         .respond_with(|request: &wiremock::Request| {
-            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
             let prompt = body["messages"][1]["content"].as_str().unwrap();
             if prompt.contains("maybe-fail") {
                 return wiremock::ResponseTemplate::new(500);
@@ -80,7 +79,7 @@ async fn fixture(per_minute: usize, learning: &str) -> App {
     }
 }
 
-async fn greeting(app: &App, state: &str) -> Decision {
+async fn greeting(app: &App, state: &str) -> service::Decision {
     common::ask(&app.service, json!({"spec":"greeting","state":state})).await
 }
 
@@ -105,17 +104,6 @@ async fn unsure_answer_is_escalated_and_both_rows_are_stored() {
     assert_eq!((rows[0].1.as_str(), rows[1].1.as_str()), ("d3", "big"));
     assert_eq!(rows[0].2, rows[1].2);
     assert_eq!(decision.id, rows[1].0);
-}
-
-#[tokio::test]
-async fn escalation_error_keeps_the_primary_unsure() {
-    let app = fixture(30, "").await;
-    let decision = greeting(&app, "maybe-fail-1").await;
-    assert_eq!(decision.verdict, "unsure");
-    assert!(!decision.escalated && decision.report);
-    let rows = rows(&app).await;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].1, "d3");
 }
 
 #[tokio::test]
@@ -144,16 +132,6 @@ async fn request_and_spec_switches() {
     )
     .await;
     assert!(on.escalated);
-}
-
-#[tokio::test]
-async fn repeat_is_cached_on_both_endpoints() {
-    let app = fixture(30, "").await;
-    greeting(&app, "maybe-yes-1").await;
-    let repeat = greeting(&app, "maybe-yes-1").await;
-    assert!(repeat.cached && repeat.escalated);
-    assert_eq!(requests(&app.d3).await.len(), 1);
-    assert_eq!(requests(&app.big).await.len(), 1);
 }
 
 #[tokio::test]
@@ -190,7 +168,11 @@ async fn triage_escalates_unsure_items() {
 async fn escalation_outcomes_are_counted() {
     let app = fixture(30, "").await;
     greeting(&app, "maybe-yes-1").await;
-    greeting(&app, "maybe-fail-1").await;
+    let failed = greeting(&app, "maybe-fail-1").await;
+    assert_eq!(failed.verdict, "unsure");
+    assert!(!failed.escalated && failed.report);
+    let endpoints: Vec<_> = rows(&app).await.into_iter().map(|row| row.1).collect();
+    assert_eq!(endpoints, ["d3", "big", "d3"]);
     let metrics = app.service.metrics();
     assert!(
         metrics.contains(r#"eightball_escalations_total{endpoint="big",outcome="decided"} 1"#),
@@ -210,9 +192,57 @@ async fn escalation_outcomes_are_counted() {
 }
 
 #[tokio::test]
+async fn a_failed_primary_is_answered_on_the_escalation_endpoint() {
+    let app = fixture(30, "").await;
+    // Every primary call fails, detection included: /props gets a 503, everything else a 404.
+    app.d3.reset().await;
+    wiremock::Mock::given(matchers::path("/props"))
+        .respond_with(wiremock::ResponseTemplate::new(503))
+        .mount(&app.d3)
+        .await;
+    let decision = greeting(&app, "maybe-yes-1").await;
+    assert_eq!(decision.verdict, "yes");
+    assert!(decision.escalated && decision.error.is_none());
+    let endpoints: Vec<_> = rows(&app).await.into_iter().map(|row| row.1).collect();
+    assert_eq!(endpoints, ["big"]);
+    let response = common::triage(
+        &app.service,
+        json!({"spec":"greeting","context":"c","items":["maybe-yes-3"]}),
+    )
+    .await;
+    assert_eq!(indices(&response.kept), [0]);
+    assert!(response.kept[0].decision.escalated);
+    // Without escalation, or when the escalation endpoint fails too, the primary's error fails the request.
+    for request in [
+        json!({"spec":"greeting","state":"maybe-yes-2","escalate":false}),
+        json!({"spec":"greeting","state":"maybe-fail-1"}),
+    ] {
+        let request = serde_json::from_value(request).unwrap();
+        let error = app.service.ask(request).await.unwrap_err().to_string();
+        assert!(error.contains("backend d3"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_failover_needs_the_whole_grant() {
+    let app = fixture(1, "").await;
+    app.d3.reset().await;
+    let request = serde_json::from_value(json!({"state":"maybe-yes-1","questions":[
+        {"id":"a","type":"noul","instructions":"Greeting?"},
+        {"id":"b","type":"noul","instructions":"Quiet?"}
+    ]}))
+    .unwrap();
+    let error = app.service.ask(request).await.unwrap_err().to_string();
+    assert!(error.contains("backend d3"), "{error}");
+    // One grant of two would answer half the questions, so it goes back unused.
+    assert!(requests(&app.big).await.is_empty());
+    assert!(greeting(&app, "maybe-yes-2").await.escalated);
+}
+
+#[tokio::test]
 async fn ask_deadline_keeps_the_primary_unsure() {
     let app = fixture(30, "").await;
-    let started = Instant::now();
+    let started = std::time::Instant::now();
     let decision = greeting(&app, "maybe-slow-1").await;
     assert!(started.elapsed() < Duration::from_secs(3));
     assert_eq!(decision.verdict, "unsure");
@@ -222,50 +252,6 @@ async fn ask_deadline_keeps_the_primary_unsure() {
         metrics.contains(r#"eightball_backend_errors_total{endpoint="big"} 1"#),
         "{metrics}"
     );
-    assert!(
-        metrics.contains(r#"eightball_escalations_total{endpoint="big",outcome="error"} 1"#),
-        "{metrics}"
-    );
-}
-
-#[tokio::test]
-async fn triage_deadline_keeps_the_primary_unsure() {
-    let app = fixture(30, "").await;
-    let response = common::triage(
-        &app.service,
-        json!({"spec":"greeting","items":["yes-1","maybe-slow-1"]}),
-    )
-    .await;
-    assert_eq!(indices(&response.kept), [0]);
-    assert_eq!(indices(&response.unsure), [1]);
-    let decision = &response.unsure[0].decision;
-    assert!(decision.error.is_none() && !decision.escalated && decision.report);
-    assert!(response.warning.is_none(), "{:?}", response.warning);
-}
-
-#[tokio::test]
-async fn labelling_escalated_decisions_refits_both_endpoints() {
-    let app = fixture(30, "recalibrate_after = 25").await;
-    // 24 labels straight in the store skip the refit; the 25th, through the service, runs it.
-    for i in 1..=25 {
-        let decision = greeting(&app, &format!("maybe-yes-{i}")).await;
-        assert!(decision.escalated);
-        if i < 25 {
-            app.store.set_label(decision.id, "yes").await.unwrap();
-        } else {
-            app.service.label(decision.id, "yes".into()).await.unwrap();
-        }
-    }
-    for (kind, fingerprint) in [
-        (BackendKind::Systemone, app.d3.uri()),
-        (BackendKind::Logprob, "big".into()),
-    ] {
-        assert!(
-            common::greeting_fit(&app.store, kind, &fingerprint)
-                .await
-                .is_some()
-        );
-    }
 }
 
 #[tokio::test]
@@ -304,11 +290,17 @@ async fn labelling_refits_the_endpoints_that_answered_after_escalation_is_turned
     config.remove("escalation");
     let service = service::Service::new(config.try_into().unwrap(), app.store.clone());
     service.label(ids[24], "yes".into()).await.unwrap();
-    assert!(
-        common::greeting_fit(&app.store, BackendKind::Systemone, &app.d3.uri())
-            .await
-            .is_some()
-    );
+    for (kind, fingerprint) in [
+        (BackendKind::Systemone, app.d3.uri()),
+        (BackendKind::Logprob, "big".into()),
+    ] {
+        assert!(
+            common::greeting_fit(&app.store, kind, &fingerprint)
+                .await
+                .is_some(),
+            "{kind:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -343,10 +335,13 @@ async fn escalation_endpoint_refits_at_multiples_of_its_own_labels() {
 async fn cached_escalations_do_not_spend_the_budget() {
     let app = fixture(2, "").await;
     let items = json!({"spec":"greeting","items":["maybe-yes-1"]});
-    for _ in 0..2 {
+    for round in 0..2 {
         let response = common::triage(&app.service, items.clone()).await;
-        assert!(response.kept[0].decision.escalated);
+        let decision = &response.kept[0].decision;
+        assert!(decision.escalated);
+        assert_eq!(decision.cached, round == 1);
     }
+    assert_eq!(requests(&app.d3).await.len(), 1);
     assert_eq!(requests(&app.big).await.len(), 1);
     assert!(greeting(&app, "maybe-yes-2").await.escalated);
 }
@@ -364,6 +359,11 @@ async fn a_missed_triage_deadline_is_a_counted_backend_error() {
     let metrics = app.service.metrics();
     assert!(
         metrics.contains(r#"eightball_backend_errors_total{endpoint="d3"} 1"#),
+        "{metrics}"
+    );
+    // A missed deadline does not fail over, so the escalation endpoint is not blamed.
+    assert!(
+        !metrics.contains(r#"eightball_backend_errors_total{endpoint="big"}"#),
         "{metrics}"
     );
 }

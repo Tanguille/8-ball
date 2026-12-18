@@ -1,4 +1,4 @@
-//! Hosted providers: the decisions envelope, catalog detection, rate limits.
+//! Hosted providers: the decisions envelope, retries, rate limits.
 
 use std::time::{Duration, Instant};
 
@@ -6,7 +6,7 @@ use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
 
 use backend::Endpoint;
-use domain::{config::BackendKind, question::Question};
+use domain::question::Question;
 
 use common::{config, posts};
 
@@ -53,30 +53,6 @@ async fn decisions_sends_the_model_and_reads_the_result_envelope() {
 }
 
 #[tokio::test]
-async fn a_hosted_catalog_detects_decisions_and_chat_models() {
-    let server = MockServer::start().await;
-    Mock::given(matchers::method("GET"))
-        .and(matchers::path("/v1/models"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[
-            {"id":"clef","endpoints":["decisions"]},
-            {"id":"qwen-3.8-27b","endpoints":["chat/completions","messages","responses"]}
-        ]})))
-        .mount(&server)
-        .await;
-    for (model, kind) in [
-        ("clef", BackendKind::Decisions),
-        ("qwen-3.8-27b", BackendKind::Logprob),
-    ] {
-        let endpoint = Endpoint::new(
-            model,
-            &config(&server.uri(), &format!("model='{model}'")),
-            None,
-        );
-        assert_eq!(endpoint.info().await.unwrap().kind, kind);
-    }
-}
-
-#[tokio::test]
 async fn a_long_429_or_one_with_a_date_fails_at_once() {
     for retry_after in ["3600", "Wed, 21 Oct 2026 07:28:00 GMT"] {
         let server = MockServer::start().await;
@@ -107,6 +83,25 @@ async fn requests_per_minute_spaces_requests() {
         endpoint.ask("hi", &[question()]).await.unwrap();
     }
     assert!(start.elapsed() >= Duration::from_millis(200));
+}
+
+#[tokio::test]
+async fn a_cancelled_request_frees_its_rate_slot() {
+    let server = MockServer::start().await;
+    decisions(&server, answer()).await;
+    let endpoint = decisions_endpoint(&server, "requests_per_minute=60");
+    // The first ask goes out; the other four are cancelled while they wait for the 1 s slot.
+    for _ in 0..5 {
+        let _ = tokio::time::timeout(
+            Duration::from_millis(100),
+            endpoint.ask("hi", &[question()]),
+        )
+        .await;
+    }
+    let start = Instant::now();
+    endpoint.ask("hi", &[question()]).await.unwrap();
+    let waited = start.elapsed();
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
 }
 
 #[tokio::test]
