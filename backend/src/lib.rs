@@ -239,7 +239,7 @@ impl Endpoint {
                 BackendKind::Logprob
             } else {
                 return Err(BackendError(format!(
-                    "cannot detect kind of {}: /v1/models lists no decisions model, and `model` is unset or the list has no architecture; set kind in config",
+                    "cannot detect kind of {}: /v1/models lists no decisions model; set kind in config",
                     self.name
                 )));
             }
