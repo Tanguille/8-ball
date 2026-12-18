@@ -10,7 +10,7 @@ If the default bands are more precise than the target, calibration can trade som
 
 Each side needs at least 1 / (1 − precision) labeled cases with clear answers. That means 20 for 0.95, 50 for 0.98, and 100 for 0.99. With fewer labels, `8ball calibrate` stops that side from giving clear answers. An automatic recalibration keeps that side's previous cutoff instead, unless the labels show that the side misses the target.
 
-1. Review the question and save it as a spec in the configuration.
+1. Review the question and save it as a spec in the configuration. If the type and the text stay the same, the spec keeps the labels of the ad-hoc question. The text includes the criteria. If you change the text, the labels do not carry over.
 2. List unlabeled decisions with `8ball decisions --spec <spec> --unlabelled`. Save each label with `8ball label <id> <value>`. Use evidence such as the outcome of the work to choose the label. An agent can use `decision_review` and `decision_label`.
 3. Run `8ball calibrate <spec>`.
 

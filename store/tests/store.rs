@@ -164,6 +164,19 @@ async fn pruning_keeps_other_rows_of_a_labelled_state() {
         1
     );
 }
+/// A calibration under a new model stores a spec row for a state whose label is on an ad-hoc row.
+#[tokio::test]
+async fn pruning_keeps_spec_rows_of_a_state_labelled_ad_hoc() {
+    let (_directory, path, store) = opened().await;
+    let mut anonymous = decision("a");
+    anonymous.spec = None;
+    anonymous.calibration_id = "old-model".into();
+    let ad_hoc = insert(&store, anonymous).await;
+    store.set_label(ad_hoc, "yes").await.unwrap();
+    insert(&store, decision("a")).await;
+    age_all(&path).await;
+    assert_eq!(store.prune(0).await.unwrap(), 0);
+}
 #[tokio::test]
 async fn calibration_upsert_keeps_latest_bands() {
     let (_directory, path, store) = opened().await;
@@ -368,6 +381,40 @@ async fn labelled_states_and_rows_are_scoped_by_spec() {
     let rows = store.labelled(None, "question").await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, ad_hoc);
+}
+
+#[tokio::test]
+async fn a_spec_reads_ad_hoc_labels_but_never_the_reverse() {
+    let (_directory, _, store) = opened().await;
+    let mut anonymous = decision("a");
+    anonymous.spec = None;
+    let ad_hoc = insert(&store, anonymous).await;
+    let named = insert(&store, decision("b")).await;
+    for id in [ad_hoc, named] {
+        store.set_label(id, "yes").await.unwrap();
+    }
+    for (spec, expected) in [
+        (Some("greeting"), vec![ad_hoc, named]),
+        (Some("greeting-copy"), vec![ad_hoc]),
+        (None, vec![ad_hoc]),
+    ] {
+        let rows = store.labelled(spec, "question").await.unwrap();
+        let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+        assert_eq!(ids, expected, "{spec:?}");
+        let count = store
+            .labelled_states(spec, "question", "model-question")
+            .await
+            .unwrap();
+        assert_eq!(count, expected.len(), "{spec:?}");
+        for (state_hash, id) in [("a", ad_hoc), ("b", named)] {
+            let remembered = store.remembered(spec, "question", state_hash).await;
+            assert_eq!(
+                remembered.unwrap().map(|(id, ..)| id),
+                expected.contains(&id).then_some(id),
+                "{spec:?} {state_hash}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

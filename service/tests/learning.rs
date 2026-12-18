@@ -406,3 +406,31 @@ async fn a_spec_refit_does_not_hold_back_its_ad_hoc_twin() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn a_spec_learns_from_the_labels_of_its_ad_hoc_twin() {
+    let (service, store, mock, _directory) = common::d3("[learning]\nexplore=0.0").await;
+    let twin = json!({"id":"q","type":"noul","instructions":"Greeting?"});
+    for i in 1..=20 {
+        let request = json!({"state":format!("yes-{i}"),"questions":[twin]});
+        let id = common::ask(&service, request).await.id;
+        service.label(id, "yes".into()).await.unwrap();
+    }
+    let asked = requests(&mock).await.len();
+
+    // Save the question as a spec, over the same store.
+    let config = common::config(
+        &mock.uri(),
+        "[specs.greeting]\ntype='noul'\ninstructions='Greeting?'\n[learning]\nexplore=0.0",
+    );
+    let service = service::Service::new(toml::from_str(&config).unwrap(), store);
+    let response = service.calibrate("greeting", None, false).await.unwrap();
+    assert_eq!(response.report.examples, 20);
+    let decision = common::ask(&service, json!({"spec":"greeting","state":"yes-1"})).await;
+    assert!(decision.remembered && decision.calibrated);
+    assert_eq!(
+        requests(&mock).await.len(),
+        asked,
+        "the ad-hoc answers serve the spec's fit"
+    );
+}

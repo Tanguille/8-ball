@@ -817,11 +817,19 @@ impl Service {
 
                 continue;
             }
-            let probabilities = if let Some((_, probabilities)) = self
+            let mut cached = self
                 .store
                 .cached(&calibration_id, &state_hash, spec)
-                .await?
-            {
+                .await?;
+            if cached.is_none() {
+                // The answer to the same ad-hoc question is as good for a fit. An ask does not reuse it: the decision
+                // would carry the id of an ad-hoc row, and a label on that row does not refit the spec.
+                cached = self
+                    .store
+                    .cached(&calibration_id, &state_hash, None)
+                    .await?;
+            }
+            let probabilities = if let Some((_, probabilities)) = cached {
                 probabilities
             } else if previous.is_some() {
                 continue;

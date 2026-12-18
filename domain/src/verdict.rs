@@ -168,7 +168,8 @@ pub fn explore_draw(question_hash: &str, state_hash: &str) -> f64 {
     f64::from(draw) / (f64::from(u32::MAX) + 1.0)
 }
 
-/// Spec questions learn under their calibration id. Ad-hoc questions get a separate key, so they never share a spec's labels.
+/// Spec questions learn under their calibration id. Ad-hoc questions get a separate key: a spec also learns from the
+/// labels of the same ad-hoc question, but an ad-hoc question never learns from a spec.
 #[must_use]
 pub fn calibration_key(calibration_id: &str, spec: Option<&str>) -> String {
     match spec {

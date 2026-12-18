@@ -187,13 +187,16 @@ impl Store {
         Ok(result.rows_affected() > 0)
     }
 
+    /// A spec also reads the labels of its ad-hoc twin, the rows without a spec for the same question, so saving a
+    /// recurring question as a spec keeps what it learned. An ad-hoc `spec` (None) matches only those rows, because it
+    /// never learns from a spec. `remembered`, `labelled_states` and `prune` use the same predicate.
     pub async fn labelled(
         &self,
         spec: Option<&str>,
         question_hash: &str,
     ) -> Result<Vec<Labelled>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT id,state,state_hash,label FROM decisions WHERE spec IS ?1 AND question_hash=?2 AND label IS NOT NULL ORDER BY id",
+            "SELECT id,state,state_hash,label FROM decisions WHERE (spec IS ?1 OR spec IS NULL) AND question_hash=?2 AND label IS NOT NULL ORDER BY id",
         )
         .bind(spec)
         .bind(question_hash)
@@ -201,7 +204,8 @@ impl Store {
         .await?)
     }
 
-    /// The newest labeled decision for this question and state, under any model: a label is the real answer.
+    /// The newest labeled decision for this question and state, under any model: a label is the real answer. A spec's
+    /// own label wins over an ad-hoc one.
     pub async fn remembered(
         &self,
         spec: Option<&str>,
@@ -209,7 +213,8 @@ impl Store {
         state_hash: &str,
     ) -> Result<Option<(i64, Probs, String)>, StoreError> {
         let row: Option<(i64, Json<Probs>, String)> = sqlx::query_as(
-            "SELECT id,answer,label FROM decisions WHERE spec IS ?1 AND question_hash=?2 AND state_hash=?3 AND label IS NOT NULL ORDER BY id DESC LIMIT 1",
+            "SELECT id,answer,label FROM decisions WHERE (spec IS ?1 OR spec IS NULL) AND question_hash=?2 AND state_hash=?3 AND label IS NOT NULL \
+             ORDER BY spec IS NULL,id DESC LIMIT 1",
         )
         .bind(spec)
         .bind(question_hash)
@@ -229,8 +234,8 @@ impl Store {
         calibration_id: &str,
     ) -> Result<usize, StoreError> {
         let count: u64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT state_hash) FROM decisions AS labelled WHERE spec IS ?1 AND question_hash=?2 AND label IS NOT NULL \
-             AND EXISTS (SELECT 1 FROM decisions WHERE calibration_id=?3 AND state_hash=labelled.state_hash AND spec IS ?1)",
+            "SELECT COUNT(DISTINCT state_hash) FROM decisions AS labelled WHERE (spec IS ?1 OR spec IS NULL) AND question_hash=?2 AND label IS NOT NULL \
+             AND EXISTS (SELECT 1 FROM decisions WHERE calibration_id=?3 AND state_hash=labelled.state_hash AND (spec IS ?1 OR spec IS NULL))",
         )
         .bind(spec)
         .bind(question_hash)
@@ -284,7 +289,7 @@ impl Store {
         let result = sqlx::query(
             "DELETE FROM decisions WHERE label IS NULL AND ts < datetime('now',?1) \
              AND NOT EXISTS (SELECT 1 FROM decisions l \
-               WHERE l.spec IS decisions.spec AND l.question_hash=decisions.question_hash \
+               WHERE (l.spec IS decisions.spec OR l.spec IS NULL) AND l.question_hash=decisions.question_hash \
                  AND l.state_hash=decisions.state_hash AND l.label IS NOT NULL)",
         )
         .bind(format!("-{retention_days} days"))
