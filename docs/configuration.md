@@ -38,7 +38,7 @@ instructions = "Is this message a greeting?"
 report = true                   # mark decisions whose answer the agent should report with `label`
 remember = true                 # answer with a reported label when the same question and state come back
 explore = 0.05                  # share of skipped decisions returned as `unsure`, so the agent checks them; 0 to 1
-recalibrate_after = 20          # refit an endpoint's bands each time its labelled states pass a multiple of this, or when a label contradicts a clear answer; 0 turns both off
+recalibrate_after = 20          # refit an endpoint's bands each time its labelled states pass a multiple of this, or when a label changes; a label that contradicts a clear answer can turn a side off at once; 0 turns all of this off
 ad_hoc = true                   # also learn ad-hoc questions, by their exact text
 ```
 

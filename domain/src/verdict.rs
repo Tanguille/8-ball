@@ -33,28 +33,6 @@ impl Bands {
             },
         }
     }
-
-    /// Whether a side that decides under these bands never decides under `next`.
-    #[must_use]
-    pub fn loses_side(self, next: Self) -> bool {
-        let lost = |before, after| decides(before) && !decides(after);
-        match (self, next) {
-            (
-                Self::Noul { yes_at, no_at },
-                Self::Noul {
-                    yes_at: next_yes,
-                    no_at: next_no,
-                },
-            ) => lost(yes_at, next_yes) || lost(no_at, next_no),
-            (
-                Self::Level { min_confidence },
-                Self::Level {
-                    min_confidence: next,
-                },
-            ) => lost(min_confidence, next),
-            _ => false,
-        }
-    }
 }
 
 fn confidence_choice(probabilities: &[f64]) -> f64 {
@@ -204,17 +182,26 @@ pub fn check_target(target: f64) -> Result<(), String> {
     }
 }
 
+/// The bands in use, which an automatic refit starts from.
+#[derive(Debug, Clone, Copy)]
+pub enum Previous {
+    /// Fit new cutoffs. A side that the examples cannot set keeps its cutoff, or gets its default back if it was off.
+    Refit(Bands),
+    /// Test these cutoffs and fit nothing, so this can only turn a side off.
+    Check(Bands),
+}
+
 /// Fits bands to the examples.
 ///
 /// Without `previous` (a manual calibration), a side that the examples cannot set never decides. With `previous` (an
-/// automatic refit), that side keeps its cutoff, unless the examples show that it misses the target: then it never
-/// decides either. A later refit tries such a side again at its default cutoff, against the labels of that moment.
+/// automatic refit), a side also never decides if the examples show that it misses the target. A later refit tries
+/// such a side again at its default cutoff, against the labels of that moment.
 pub fn calibrate(
     kind: &Kind,
     backend: BackendKind,
     examples: &[Example],
     target: f64,
-    previous: Option<Bands>,
+    previous: Option<Previous>,
 ) -> Result<(Bands, Report), String> {
     check_target(target)?;
     let mut warnings = Vec::new();
@@ -268,7 +255,10 @@ pub fn calibrate(
         (correct, decided)
     };
     let bands = previous.map_or(bands, |previous| {
-        let merged = merge(bands, previous, Bands::default_for(kind, backend));
+        let merged = match previous {
+            Previous::Refit(previous) => merge(bands, previous, Bands::default_for(kind, backend)),
+            Previous::Check(previous) => previous,
+        };
         let mut check = |name: &str, side: Option<&str>, cutoff: f64, off: f64| {
             let (correct, decided) = tally(merged, side);
             if !misses(correct, decided, target) {

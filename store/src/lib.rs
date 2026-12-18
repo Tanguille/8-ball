@@ -154,13 +154,13 @@ impl Store {
         Ok(row.map(|(id, Json(answer))| (id, answer)))
     }
 
-    /// Returns `(spec, question_hash, state_hash)`.
+    /// Returns `(spec, question_hash, state_hash, label)`.
     pub async fn metadata(
         &self,
         id: i64,
-    ) -> Result<Option<(Option<String>, String, String)>, StoreError> {
+    ) -> Result<Option<(Option<String>, String, String, Option<String>)>, StoreError> {
         Ok(
-            sqlx::query_as("SELECT spec,question_hash,state_hash FROM decisions WHERE id=?1")
+            sqlx::query_as("SELECT spec,question_hash,state_hash,label FROM decisions WHERE id=?1")
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?,

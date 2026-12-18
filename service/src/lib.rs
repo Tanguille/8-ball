@@ -184,7 +184,7 @@ pub struct QuestionSummary {
     pub unsure: u64,
     pub labelled: u64,
     pub last_at: String,
-    /// `label` accepts its decisions: the current version of a configured spec, or an ad-hoc question with stored text when `learning.ad_hoc` is on.
+    /// `label` accepts its decisions: the current version of a configured spec, or an ad-hoc question with stored text when `learning.ad_hoc` is on or a spec asks the same question.
     pub labelable: bool,
     /// One entry per endpoint that has a calibration for the model of its newest answer to this question.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -385,7 +385,7 @@ pub struct Service {
     store: Store,
     metrics: Metrics,
     /// The labelled count of each calibration key at its last automatic refit, in memory only. Its lock is held during
-    /// a refit, so concurrent labels skip theirs.
+    /// a refit, so concurrent labels wait for their turn.
     refits: Mutex<HashMap<String, usize>>,
     /// The escalation budget window: its start and the escalations granted in it. A std mutex, held for a few
     /// instructions and never across an await.
@@ -442,9 +442,20 @@ impl Service {
         self
     }
 
-    /// `label` accepts decisions of a spec, or of an ad-hoc question with stored text while `learning.ad_hoc` is on.
+    /// A spec learns, and so does an ad-hoc question with stored text while `learning.ad_hoc` is on.
     const fn learnable(&self, spec: Option<&str>, has_text: bool) -> bool {
         spec.is_some() || (self.config.learning.ad_hoc && has_text)
+    }
+
+    /// `label` accepts an ad-hoc question while `learning.ad_hoc` is on, or if a spec asks the same question: that spec
+    /// can answer with the id and the label of an ad-hoc row, and a wrong label needs a correction.
+    fn labels_ad_hoc(&self, question_hash: &str) -> bool {
+        self.config.learning.ad_hoc
+            || self
+                .config
+                .specs
+                .iter()
+                .any(|(name, spec)| verdict::question_hash(&spec.question(name)) == question_hash)
     }
 
     #[must_use]
@@ -464,7 +475,7 @@ impl Service {
     }
 
     pub async fn label(&self, id: i64, value: String) -> Result<LabelResponse, ServiceError> {
-        let (spec, question_hash, state_hash) = self
+        let (spec, question_hash, state_hash, old) = self
             .store
             .metadata(id)
             .await?
@@ -492,6 +503,7 @@ impl Service {
             return Err(ServiceError::BadRequest(format!("no decision {id}")));
         }
         if self.config.learning.recalibrate_after > 0 {
+            let relabelled = old.is_some_and(|old| old != value);
             // A label serves every endpoint that answered this state, an escalated one's primary included, while it
             // is still configured.
             let endpoints = self
@@ -503,7 +515,14 @@ impl Service {
                 .filter(|name| self.endpoints.contains_key(name.as_str()))
             {
                 if let Err(e) = self
-                    .maybe_recalibrate(spec.as_deref(), &question, name, &state_hash, &value)
+                    .maybe_recalibrate(
+                        spec.as_deref(),
+                        &question,
+                        name,
+                        &state_hash,
+                        &value,
+                        relabelled,
+                    )
                     .await
                 {
                     tracing::warn!(error = %e, endpoint = %name, "automatic recalibration failed");
@@ -516,7 +535,7 @@ impl Service {
 
     /// The stored text of an ad-hoc question, which `label` checks values against.
     async fn ad_hoc_question(&self, question_hash: &str) -> Result<Question, ServiceError> {
-        if !self.config.learning.ad_hoc {
+        if !self.labels_ad_hoc(question_hash) {
             return Err(ServiceError::BadRequest(
                 "ad-hoc question: save it as a spec in the config first".into(),
             ));
@@ -533,9 +552,9 @@ impl Service {
     }
 
     /// Refits a question's bands on `endpoint` each time its labelled states pass a multiple of
-    /// `learning.recalibrate_after`. A new `label` that contradicts the endpoint's clear answer for the state also
-    /// refits at once, but that early refit only turns sides off: an escalation endpoint rarely gets enough labels
-    /// for a regular one.
+    /// `learning.recalibrate_after`, or at once if the state was `relabelled`: the old label can be what turned a side
+    /// off, and only a refit turns it on again. A new `label` that contradicts the endpoint's clear answer for the
+    /// state tests the bands in use at once, because an escalation endpoint rarely gets enough labels for a refit.
     // ponytail: inline cached-only refit; move to a background task if it ever needs model calls
     async fn maybe_recalibrate(
         &self,
@@ -544,10 +563,14 @@ impl Service {
         endpoint: &str,
         state_hash: &str,
         label: &str,
+        relabelled: bool,
     ) -> Result<(), ServiceError> {
         let every = self.config.learning.recalibrate_after;
         let question_hash = verdict::question_hash(question);
         let (calibration_id, backend) = self.calibration_id(endpoint, &question_hash).await?;
+        // Wait for a running refit: no later label repeats the check of a contradiction. Read the bands only after that,
+        // because that refit can change them.
+        let mut refits = self.refits.lock().await;
         // Only the states this endpoint answered, which its fit counts as examples, so an escalation endpoint that
         // sees a few states refits on its own cadence.
         let count = self
@@ -569,29 +592,28 @@ impl Service {
 
                 answer != "unsure" && answer != label
             });
-        if count < every && !contradicted {
-            return Ok(());
-        }
-        let Ok(mut refits) = self.refits.try_lock() else {
-            return Ok(());
-        };
-        // Refit once the count has crossed a multiple since the last refit, so a refit that a failed probe or a busy
-        // lock skipped runs at the next label instead of the next multiple. The count in memory also covers a refit
-        // that stored nothing and states that conflicting labels leave out of the fit. After a restart, the examples
-        // of the stored report stand in, which can cost one extra refit.
+        // Refit once the count has crossed a multiple since the last refit, so a refit that a failed probe skipped runs
+        // at the next label instead of the next multiple. The count in memory also covers a refit that stored nothing
+        // and states that conflicting labels leave out of the fit. After a restart, the examples of the stored report
+        // stand in, which can cost one extra refit.
         let key = verdict::calibration_key(&calibration_id, spec);
         let fitted = refits
             .get(&key)
             .copied()
             .unwrap_or_else(|| stored.as_ref().map_or(0, |(_, report)| report.examples));
-        let due = count / every > fitted / every;
+        let due = relabelled || count / every > fitted / every;
         if !due && !contradicted {
             return Ok(());
         }
+        let start = if due {
+            verdict::Previous::Refit(previous)
+        } else {
+            verdict::Previous::Check(previous)
+        };
         let response = self
-            .calibrate_question(spec, question, endpoint, precision, true, Some(previous))
+            .calibrate_question(spec, question, endpoint, precision, true, Some(start))
             .await?;
-        if !due && !previous.loses_side(response.bands) {
+        if !due && response.bands == previous {
             return Ok(());
         }
         // Store changed bands, and kept ones too so the report shows the latest examples and warnings. A fit that
@@ -721,7 +743,7 @@ impl Service {
     }
 
     /// Whether `label` accepts decisions of `question_hash`, and the question to show.
-    /// `label` accepts the current version of a spec, and an ad-hoc question by `learnable`.
+    /// `label` accepts the current version of a spec, and an ad-hoc question with stored text by `labels_ad_hoc`.
     fn shown_question(
         &self,
         spec: Option<&str>,
@@ -734,7 +756,7 @@ impl Service {
                 .as_ref()
                 .is_some_and(|question| verdict::question_hash(question) == question_hash)
         } else {
-            self.learnable(spec, stored.is_some())
+            stored.is_some() && self.labels_ad_hoc(question_hash)
         };
         // Decisions from before the questions table still show the current spec text.
         let question = stored
@@ -811,8 +833,7 @@ impl Service {
     }
 
     /// Fits a question's bands to its labels. With `previous` bands (an automatic refit), it uses only
-    /// answers cached under the current model, and keeps a side's previous threshold when the labels cannot
-    /// set it and do not show that it misses the target.
+    /// answers cached under the current model.
     async fn calibrate_question(
         &self,
         spec: Option<&str>,
@@ -820,7 +841,7 @@ impl Service {
         name: &str,
         precision: Option<f64>,
         dry_run: bool,
-        previous: Option<Bands>,
+        previous: Option<verdict::Previous>,
     ) -> Result<CalibrateResponse, ServiceError> {
         let question_hash = verdict::question_hash(question);
         let (calibration_id, backend) = self.calibration_id(name, &question_hash).await?;

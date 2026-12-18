@@ -418,12 +418,18 @@ async fn a_spec_reads_ad_hoc_labels_but_never_the_reverse() {
 }
 
 #[tokio::test]
-async fn metadata_returns_spec_question_and_state() {
+async fn metadata_returns_spec_question_state_and_label() {
     let (_directory, _, store) = opened().await;
     let id = insert(&store, decision("one")).await;
+    store.set_label(id, "yes").await.unwrap();
     assert_eq!(
         store.metadata(id).await.unwrap(),
-        Some((Some("greeting".into()), "question".into(), "one".into()))
+        Some((
+            Some("greeting".into()),
+            "question".into(),
+            "one".into(),
+            Some("yes".into())
+        ))
     );
 }
 

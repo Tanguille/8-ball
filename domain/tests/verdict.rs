@@ -1,7 +1,7 @@
 use domain::{
     config::BackendKind,
     question::Kind,
-    verdict::{self, Bands, Example},
+    verdict::{self, Bands, Example, Previous},
 };
 
 const fn noul() -> Kind {
@@ -240,7 +240,7 @@ fn merge_keeps_previous_side_without_evidence() {
         BackendKind::Systemone,
         &examples,
         0.95,
-        Some(previous),
+        Some(Previous::Refit(previous)),
     )
     .unwrap();
     let Bands::Noul { yes_at, no_at } = bands else {
@@ -256,8 +256,14 @@ fn merge_falls_back_to_defaults() {
         yes_at: 1.01,
         no_at: -0.01,
     };
-    let (bands, _) =
-        verdict::calibrate(&noul(), BackendKind::Systemone, &[], 0.95, Some(previous)).unwrap();
+    let (bands, _) = verdict::calibrate(
+        &noul(),
+        BackendKind::Systemone,
+        &[],
+        0.95,
+        Some(Previous::Refit(previous)),
+    )
+    .unwrap();
     assert_eq!(bands, Bands::default_for(&noul(), BackendKind::Systemone));
 }
 #[test]
@@ -276,7 +282,7 @@ fn merge_crossing_returns_previous() {
         BackendKind::Systemone,
         &examples,
         0.95,
-        Some(previous),
+        Some(Previous::Refit(previous)),
     )
     .unwrap();
     assert_eq!(bands, previous);
@@ -287,8 +293,14 @@ fn merge_level_keeps_previous() {
     let previous = Bands::Level {
         min_confidence: 0.7,
     };
-    let (bands, _) =
-        verdict::calibrate(&kind, BackendKind::Systemone, &[], 0.95, Some(previous)).unwrap();
+    let (bands, _) = verdict::calibrate(
+        &kind,
+        BackendKind::Systemone,
+        &[],
+        0.95,
+        Some(Previous::Refit(previous)),
+    )
+    .unwrap();
     assert_eq!(bands, previous);
 }
 #[test]
@@ -315,7 +327,7 @@ fn a_refit_turns_off_a_side_that_misses_the_target() {
             BackendKind::Systemone,
             &examples,
             0.95,
-            Some(previous),
+            Some(Previous::Refit(previous)),
         )
         .unwrap();
         let case = format!("{right} right, {wrong} wrong");
@@ -347,7 +359,7 @@ fn one_wrong_answer_never_turns_a_side_off() {
             BackendKind::Systemone,
             &[example(0.97, "no")],
             target,
-            Some(previous),
+            Some(Previous::Refit(previous)),
         )
         .unwrap();
         assert_eq!(bands, previous, "target {target}");
@@ -387,12 +399,11 @@ fn a_refit_turns_off_a_no_side_or_a_level_that_misses_the_target() {
             BackendKind::Systemone,
             &examples,
             0.95,
-            Some(previous),
+            Some(Previous::Refit(previous)),
         )
         .unwrap();
         assert_eq!(bands, expected);
         assert_eq!(report.decided, 0);
-        assert!(previous.loses_side(bands) && !bands.loses_side(previous));
     }
 }
 #[test]
@@ -406,8 +417,14 @@ fn a_later_refit_turns_a_side_on_again() {
         yes_at: 1.01,
         no_at: 0.15,
     };
-    let (bands, _) =
-        verdict::calibrate(&noul(), BackendKind::Systemone, &examples, 0.95, Some(off)).unwrap();
+    let (bands, _) = verdict::calibrate(
+        &noul(),
+        BackendKind::Systemone,
+        &examples,
+        0.95,
+        Some(Previous::Refit(off)),
+    )
+    .unwrap();
     assert_eq!(bands, Bands::default_for(&noul(), BackendKind::Systemone));
 }
 #[test]
@@ -419,7 +436,7 @@ fn rerank_side_without_evidence_stays_undecided() {
         BackendKind::Rerank,
         &examples,
         0.95,
-        Some(previous),
+        Some(Previous::Refit(previous)),
     )
     .unwrap();
     let Bands::Noul { yes_at, no_at } = bands else {

@@ -230,10 +230,117 @@ async fn an_early_refit_only_turns_a_side_off() {
         .calibrate("greeting", None, false)
         .await
         .unwrap();
-    let (before, _) = fit(&app).await.unwrap();
-    let id = spec(&app, "yes-21").await.id;
-    app.service.label(id, "no".into()).await.unwrap();
-    assert_eq!(fit(&app).await.unwrap().0, before);
+    let before = verdict::Bands::Noul {
+        yes_at: 0.97,
+        no_at: -0.01,
+    };
+    // 20 of 23 right can still meet the target by chance, 20 of 24 cannot.
+    for i in 21..=24 {
+        assert_eq!(fit(&app).await.unwrap().0, before, "before yes-{i}");
+        let id = spec(&app, &format!("yes-{i}")).await.id;
+        app.service.label(id, "no".into()).await.unwrap();
+    }
+    assert_eq!(
+        fit(&app).await.unwrap().0,
+        verdict::Bands::Noul {
+            yes_at: 1.01,
+            no_at: -0.01
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_early_refit_tests_the_cutoff_in_use() {
+    // The wrong answers collect just above the cutoff in use, so a fit would pass at 0.95. But that cutoff has to wait
+    // for a regular refit, and the one in use misses the target.
+    let app = fixture("explore = 0.0").await;
+    let calibration_id = verdict::calibration_id(
+        &verdict::question_hash(&common::greeting()),
+        domain::config::BackendKind::Systemone,
+        &app.mock.uri(),
+    );
+    let rows = std::iter::once(0.86)
+        .chain([0.95; 39])
+        .chain([0.88; 6])
+        .enumerate()
+        .map(|(i, yes)| common::greeting_row(&calibration_id, &format!("state-{i}"), yes))
+        .collect();
+    let ids = app.store.insert_many(rows).await.unwrap();
+    for &id in &ids[..40] {
+        app.store.set_label(id, "yes").await.unwrap();
+    }
+    app.service
+        .calibrate("greeting", None, false)
+        .await
+        .unwrap();
+    for &id in &ids[40..] {
+        assert_eq!(
+            fit(&app).await.unwrap().0,
+            verdict::Bands::Noul {
+                yes_at: 0.86,
+                no_at: -0.01
+            },
+            "before decision {id}"
+        );
+        app.service.label(id, "no".into()).await.unwrap();
+    }
+    let (bands, report) = fit(&app).await.unwrap();
+    assert_eq!(
+        bands,
+        verdict::Bands::Noul {
+            yes_at: 1.01,
+            no_at: -0.01
+        }
+    );
+    assert_eq!(report.examples, 46);
+}
+
+#[tokio::test]
+async fn a_corrected_label_turns_the_side_on_again() {
+    let app = fixture("explore = 0.0").await;
+    let ids = [spec(&app, "yes-1").await.id, spec(&app, "yes-2").await.id];
+    for (label, yes_at) in [("no", 1.01), ("yes", 0.85)] {
+        for id in ids {
+            app.service.label(id, label.into()).await.unwrap();
+        }
+        assert_eq!(
+            fit(&app).await.unwrap().0,
+            verdict::Bands::Noul {
+                yes_at,
+                no_at: 0.15
+            },
+            "labels {label}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_contradiction_waits_for_a_running_refit() {
+    let app = fixture("explore = 0.0").await;
+    // The 20th `bucket` label refits 20 states, which is still running when the second contradiction comes in.
+    let mut bucket = 0;
+    for i in 1..=20 {
+        let request = json!({"spec":"bucket","state":format!("yes-{i}")});
+        bucket = common::ask(&app.service, request).await.id;
+        if i < 20 {
+            app.store.set_label(bucket, "a").await.unwrap();
+        }
+    }
+    let ids = [spec(&app, "yes-1").await.id, spec(&app, "yes-2").await.id];
+    app.service.label(ids[0], "no".into()).await.unwrap();
+    let (refit, contradiction) = tokio::join!(
+        app.service.label(bucket, "a".into()),
+        app.service.label(ids[1], "no".into())
+    );
+    refit.unwrap();
+    contradiction.unwrap();
+    assert_eq!(
+        fit(&app).await.map(|(bands, _)| bands),
+        Some(verdict::Bands::Noul {
+            yes_at: 1.01,
+            no_at: 0.15
+        })
+    );
 }
 
 #[tokio::test]
@@ -365,8 +472,8 @@ async fn a_score_keep_is_a_minimum_level() {
 #[tokio::test]
 async fn a_refit_that_keeps_the_bands_stores_its_report() {
     let app = fixture("recalibrate_after = 20").await;
-    // Labels set straight in the store skip the refit, as a failed probe or a busy refit would. The 22nd, through the
-    // service, runs the refit missed at 20; the 40th runs the next one, which gives the same bands.
+    // Labels set straight in the store skip the refit, as a failed probe would. The 22nd, through the service, runs the
+    // refit missed at 20; the 40th runs the next one, which gives the same bands.
     for i in 1..=40 {
         let id = spec(&app, &format!("yes-{i}")).await.id;
         if i == 22 || i == 40 {
@@ -433,6 +540,33 @@ async fn a_spec_learns_from_the_labels_of_its_ad_hoc_twin() {
         asked,
         "the ad-hoc answers serve the spec's fit"
     );
+}
+
+#[tokio::test]
+async fn a_label_that_a_spec_reuses_from_its_ad_hoc_twin_can_be_corrected() {
+    let (service, store, mock, _directory) = common::d3("[learning]\nexplore=0.0").await;
+    let request = json!({"state":"yes-1","questions":[common::greeting()]});
+    let id = common::ask(&service, request).await.id;
+    service.label(id, "no".into()).await.unwrap();
+
+    // Save the question as a spec, over the same store.
+    let config = common::config(
+        &mock.uri(),
+        "[specs.greeting]\ntype='noul'\ninstructions='Greeting?'\n[learning]\nad_hoc=false",
+    );
+    let service = service::Service::new(toml::from_str(&config).unwrap(), store);
+    let request = json!({"spec":"greeting","state":"yes-1"});
+    let decision = common::ask(&service, request.clone()).await;
+    assert!(decision.remembered);
+    assert_eq!((decision.id, decision.verdict.as_str()), (id, "no"));
+    let questions = service
+        .questions(service::QuestionsRequest::default())
+        .await
+        .unwrap()
+        .questions;
+    assert!(questions[0].spec.is_none() && questions[0].labelable);
+    service.label(decision.id, "yes".into()).await.unwrap();
+    assert_eq!(common::ask(&service, request).await.verdict, "yes");
 }
 
 #[tokio::test]
