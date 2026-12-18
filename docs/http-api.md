@@ -30,10 +30,10 @@ Service, authentication, and host errors are JSON with an `error` field. Rejecte
 `/v1/questions` and `decision_questions` list saved and ad-hoc questions. A calibrated question has a `calibrations` list, with one entry per endpoint:
 
 ```json
-{"endpoint":"d3","bands":{"yes_at":0.97,"no_at":0.15},"report":{"examples":25,"decided":25,"correct":25,"precision":1.0,"coverage":1.0,"target":0.95,"warnings":["no side: not enough evidence for the target"]}}
+{"endpoint":"d3","bands":{"yes_at":0.97,"no_at":0.15},"report":{"examples":25,"decided":25,"correct":24,"precision":0.96,"coverage":1.0,"target":0.95,"lost":{"no":1},"warnings":["no side: not enough evidence for the target"]}}
 ```
 
-For choice and score questions, `bands` has `min_confidence` instead. Without the field, the question has no calibration and uses the default bands. 8-ball reads the list from its database, so it also works while an endpoint is down. An entry is for the model that gave the endpoint's newest stored answer. After a model change, the entry stays on the old model until the new model answers the question. If `learning.ad_hoc` is off, 8-ball does not use the calibration of an ad-hoc question.
+For choice and score questions, `bands` has `min_confidence` instead. Without the field, the question has no calibration and uses the default bands. `lost` counts, for each label, the cases that get a different clear answer. Here, 1 `no` case gets `yes`. 8-ball reads the list from its database, so it also works while an endpoint is down. An entry is for the model that gave the endpoint's newest stored answer. After a model change, the entry stays on the old model until the new model answers the question. If `learning.ad_hoc` is off, 8-ball does not use the calibration of an ad-hoc question.
 
 ## Decisions
 

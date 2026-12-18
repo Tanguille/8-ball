@@ -78,6 +78,7 @@ async fn spec_uses_bands_but_ad_hoc_uses_defaults() {
             precision: 0.0,
             coverage: 0.0,
             target: 0.95,
+            lost: std::collections::BTreeMap::new(),
             warnings: vec![],
         };
         store

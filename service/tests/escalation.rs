@@ -286,6 +286,11 @@ async fn labelling_refits_the_endpoints_that_answered_after_escalation_is_turned
     for &id in &ids[..24] {
         app.store.set_label(id, "yes").await.unwrap();
     }
+    // Without 10 no labels, d3 keeps its default bands and stores no fit.
+    for i in 1..=10 {
+        let id = greeting(&app, &format!("no-{i}")).await.id;
+        app.store.set_label(id, "no").await.unwrap();
+    }
     let mut config: toml::Table = toml::from_str(&app.config).unwrap();
     config.remove("escalation");
     let service = service::Service::new(config.try_into().unwrap(), app.store.clone());

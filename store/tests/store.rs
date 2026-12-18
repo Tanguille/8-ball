@@ -59,6 +59,7 @@ const fn report() -> Report {
         precision: 1.0,
         coverage: 1.0,
         target: 0.95,
+        lost: std::collections::BTreeMap::new(),
         warnings: vec![],
     }
 }
@@ -541,6 +542,7 @@ async fn shipped_migrations_keep_their_checksums() {
         "15c8c29ba14d413817497585c856c2e43dd46fb5ae52b476774e28f2dd8c7aaba5f5535413325b879b6e52c38ff0f5ea",
         "3e0c740f10e925e7ddcf8874bf9d0f216b66af730fb4c1ac26cd85f67ec89207c13c865b484a6249cf5b4c6fb168b5c9",
         "c2d6f8c37d6652c7b96a193ff23c3e2275b5d7038bd55e0109dafe7cb72efc6deaf0bd519797d89581520f4b30e5ed56",
+        "138b061b6b2432429ac172e7bae76535b046b61e0dbf9889517d2b69f18fb8ac323e8366107a69e3e92bd9f1b3906015",
     ];
     assert_eq!(
         checksums,
@@ -644,6 +646,50 @@ async fn calibration_floats_read_back_bit_identical() {
             (yes_at.to_bits(), no_at.to_bits()),
             (want_yes.to_bits(), want_no.to_bits()),
             "{pair:?}"
+        );
+    }
+}
+/// Calibrations from before the limit on lost answers can skip a rare answer, so migration 5 deletes those past the
+/// default bands.
+#[tokio::test]
+async fn migration_5_resets_cutoffs_past_the_default_bands() {
+    let (_directory, path, store) = opened().await;
+    let noul = |yes_at, no_at| Bands::Noul { yes_at, no_at };
+    let level = |min_confidence| Bands::Level { min_confidence };
+    // (before, after): a reset row has no examples, so the next label refits it.
+    let rows = [
+        (noul(0.84, 0.15), Some(noul(0.85, 0.15))),
+        (noul(0.97, 0.16), Some(noul(0.97, 0.15))),
+        (noul(1.01, 0.8), Some(noul(1.01, 0.15))),
+        (level(0.59), Some(level(0.6))),
+        (noul(0.85, 0.15), None),
+        (level(0.6), None),
+        (noul(0.97, 0.03), None),
+        (noul(1.01, -0.01), None),
+        (level(1.01), None),
+    ];
+    for (index, (bands, _)) in rows.iter().enumerate() {
+        store
+            .put_calibration(&index.to_string(), Some("greeting"), bands, &report())
+            .await
+            .unwrap();
+    }
+    // The next open runs the migration again, over these rows.
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=5")
+        .execute(&mut fixture(&path).await)
+        .await
+        .unwrap();
+    let store = Store::open(&path).await.unwrap();
+    for (index, (bands, reset)) in rows.into_iter().enumerate() {
+        let (stored, report) = store
+            .calibration(&index.to_string(), Some("greeting"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (stored, report.examples, report.target),
+            reset.map_or((bands, 40, 0.95), |reset| (reset, 0, 0.95)),
+            "{bands:?}"
         );
     }
 }
