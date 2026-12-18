@@ -10,7 +10,7 @@ If the default bands are more precise than the target, calibration can trade som
 
 Each side needs at least 1 / (1 − precision) labeled cases with clear answers. That means 20 for 0.95, 50 for 0.98, and 100 for 0.99. With fewer labels, `8ball calibrate` stops that side from giving clear answers. An automatic recalibration keeps that side's previous cutoff instead, unless the labels show that the side misses the target.
 
-1. Review the question and save it as a spec in the configuration. If the type and the text stay the same, the spec keeps the labels of the ad-hoc question. The text includes the criteria. If you change the text, the labels do not carry over.
+1. Review the question and save it as a spec in the configuration. If the type and the text stay the same, the spec keeps the labels of the ad-hoc question. The text includes the criteria. If you change the text, the labels do not carry over. If the ad-hoc question and the spec both have a label for a state, 8-ball uses the label of the spec.
 2. List unlabeled decisions with `8ball decisions --spec <spec> --unlabelled`. Save each label with `8ball label <id> <value>`. Use evidence such as the outcome of the work to choose the label. An agent can use `decision_review` and `decision_label`.
 3. Run `8ball calibrate <spec>`.
 
@@ -18,7 +18,7 @@ The report uses the calibration cases. For an independent test, use a holdout. I
 
 8-ball checks the model again every minute. If the question or the model file changes, 8-ball stops using the old calibration. A new llama.cpp build keeps the calibration if the model file stays the same. If `learning.ad_hoc` is on, 8-ball keeps separate calibrations for questions asked on the spot, keyed by their exact text.
 
-To see if a question is calibrated, run `8ball questions`. It lists ad-hoc questions too. A calibrated question has a `calibrations` field with the bands and the report of each endpoint. `8ball doctor` shows saved questions only.
+To see if a question is calibrated, run `8ball questions`. It lists ad-hoc questions too. A calibrated question has a `calibrations` field with the bands and the report of each endpoint. A spec is in this list after its first stored answer. `8ball doctor` shows the calibration of every spec, also before that.
 
 Calibration can add right answers and wrong answers at the same time. Before you accept a calibration, check both counts on unseen cases.
 

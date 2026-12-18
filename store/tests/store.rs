@@ -418,6 +418,29 @@ async fn a_spec_reads_ad_hoc_labels_but_never_the_reverse() {
 }
 
 #[tokio::test]
+async fn labelled_prefers_the_label_of_the_spec_over_an_ad_hoc_one() {
+    let (_directory, _, store) = opened().await;
+    let mut anonymous = decision("a");
+    anonymous.spec = None;
+    let ad_hoc = insert(&store, anonymous).await;
+    let named = insert(&store, decision("a")).await;
+    store.set_label(ad_hoc, "yes").await.unwrap();
+    store.set_label(named, "no").await.unwrap();
+    for (spec, expected) in [
+        (Some("greeting"), (named, "no")),
+        (Some("greeting-copy"), (ad_hoc, "yes")),
+        (None, (ad_hoc, "yes")),
+    ] {
+        let rows = store.labelled(spec, "question").await.unwrap();
+        let labels: Vec<_> = rows
+            .iter()
+            .map(|row| (row.id, row.label.as_str()))
+            .collect();
+        assert_eq!(labels, [expected], "{spec:?}");
+    }
+}
+
+#[tokio::test]
 async fn metadata_returns_spec_question_state_and_label() {
     let (_directory, _, store) = opened().await;
     let id = insert(&store, decision("one")).await;
@@ -488,6 +511,12 @@ async fn unlabelled_lists_one_row_per_state() {
     store.set_label(primary, "yes").await.unwrap();
     assert_eq!(listed(true).await, [(other, "d3".to_owned())]);
     assert_eq!(listed(false).await.len(), 3);
+    // A label on the ad-hoc twin of a state counts too, because the spec already uses it.
+    let mut anonymous = decision("b");
+    anonymous.spec = None;
+    let ad_hoc = insert(&store, anonymous).await;
+    store.set_label(ad_hoc, "yes").await.unwrap();
+    assert_eq!(listed(true).await, []);
     let at = &store
         .decisions(Some("greeting"), "question", false, 1)
         .await

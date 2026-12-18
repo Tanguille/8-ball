@@ -197,14 +197,18 @@ impl Store {
 
     /// A spec also reads the labels of its ad-hoc twin, the rows without a spec for the same question, so saving a
     /// recurring question as a spec keeps what it learned. An ad-hoc `spec` (None) matches only those rows, because it
-    /// never learns from a spec. `remembered`, `labelled_states` and `prune` use the same predicate.
+    /// never learns from a spec. `remembered`, `labelled_states`, `prune` and `decisions` use the same predicate. If a
+    /// state has a label of the spec itself, the ad-hoc one is left out, as in `remembered`.
     pub async fn labelled(
         &self,
         spec: Option<&str>,
         question_hash: &str,
     ) -> Result<Vec<Labelled>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT id,state,state_hash,label FROM decisions WHERE (spec IS ?1 OR spec IS NULL) AND question_hash=?2 AND label IS NOT NULL ORDER BY id",
+            "SELECT id,state,state_hash,label FROM decisions WHERE question_hash=?2 AND label IS NOT NULL \
+             AND (spec IS ?1 OR (spec IS NULL AND NOT EXISTS (SELECT 1 FROM decisions own \
+               WHERE own.spec IS ?1 AND own.question_hash=?2 AND own.state_hash=decisions.state_hash AND own.label IS NOT NULL))) \
+             ORDER BY id",
         )
         .bind(spec)
         .bind(question_hash)
@@ -372,7 +376,7 @@ impl Store {
     }
 
     /// Newest first. `spec` None selects ad-hoc decisions. `unlabelled` lists the newest row of each state that has no
-    /// label on any row, so a case answered by two endpoints is reviewed once.
+    /// label on any row, its ad-hoc twin included, so a case answered by two endpoints is reviewed once.
     pub async fn decisions(
         &self,
         spec: Option<&str>,
@@ -387,8 +391,8 @@ impl Store {
                  id = (SELECT MAX(id) FROM decisions m \
                        WHERE m.spec IS d.spec AND m.question_hash=d.question_hash AND m.state_hash=d.state_hash) \
                  AND NOT EXISTS (SELECT 1 FROM decisions l \
-                       WHERE l.spec IS d.spec AND l.question_hash=d.question_hash AND l.state_hash=d.state_hash \
-                         AND l.label IS NOT NULL))) \
+                       WHERE (l.spec IS d.spec OR l.spec IS NULL) AND l.question_hash=d.question_hash \
+                         AND l.state_hash=d.state_hash AND l.label IS NOT NULL))) \
              ORDER BY id DESC LIMIT ?4",
         )
         .bind(spec)
