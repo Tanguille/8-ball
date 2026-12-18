@@ -32,6 +32,28 @@ impl Bands {
             },
         }
     }
+
+    /// Whether a side that decides under these bands never decides under `next`.
+    #[must_use]
+    pub fn loses_side(self, next: Self) -> bool {
+        let lost = |before, after| decides(before) && !decides(after);
+        match (self, next) {
+            (
+                Self::Noul { yes_at, no_at },
+                Self::Noul {
+                    yes_at: next_yes,
+                    no_at: next_no,
+                },
+            ) => lost(yes_at, next_yes) || lost(no_at, next_no),
+            (
+                Self::Level { min_confidence },
+                Self::Level {
+                    min_confidence: next,
+                },
+            ) => lost(min_confidence, next),
+            _ => false,
+        }
+    }
 }
 
 fn confidence_choice(probabilities: &[f64]) -> f64 {
@@ -180,6 +202,11 @@ pub fn check_target(target: f64) -> Result<(), String> {
     }
 }
 
+/// Fits bands to the examples.
+///
+/// Without `previous` (a manual calibration), a side that the examples cannot set never decides. With `previous` (an
+/// automatic refit), that side keeps its cutoff, unless the examples show that it misses the target: then it never
+/// decides either. A later refit tries such a side again at its default cutoff, against the labels of that moment.
 pub fn calibrate(
     kind: &Kind,
     backend: BackendKind,
@@ -224,20 +251,45 @@ pub fn calibrate(
 
         Bands::Level { min_confidence }
     };
-    let bands = previous.map_or(bands, |previous| {
-        merge(bands, previous, Bands::default_for(kind, backend))
-    });
-    let mut decided = 0;
-    let mut correct = 0;
-    for example in examples {
-        let result = verdict(kind, &example.probs, bands);
-        if result != "unsure" {
-            decided += 1;
-            if result == example.label {
-                correct += 1;
+    // The correct and all clear answers under `bands`, of one side or of every side.
+    let tally = |bands: Bands, side: Option<&str>| {
+        let mut correct = 0;
+        let mut decided = 0;
+        for example in examples {
+            let result = verdict(kind, &example.probs, bands);
+            if result != "unsure" && side.is_none_or(|side| side == result) {
+                decided += 1;
+                correct += usize::from(result == example.label);
             }
         }
-    }
+
+        (correct, decided)
+    };
+    let bands = previous.map_or(bands, |previous| {
+        let merged = merge(bands, previous, Bands::default_for(kind, backend));
+        let mut check = |name: &str, side: Option<&str>, cutoff: f64, off: f64| {
+            let (correct, decided) = tally(merged, side);
+            if !misses(correct, decided, target) {
+                return cutoff;
+            }
+            warnings.push(format!(
+                "{name}: {correct} of {decided} clear answers right, below the {target} target; it now answers unsure"
+            ));
+
+            off
+        };
+
+        match merged {
+            Bands::Noul { yes_at, no_at } => Bands::Noul {
+                yes_at: check("yes side", Some("yes"), yes_at, 1.01),
+                no_at: check("no side", Some("no"), no_at, -0.01),
+            },
+            Bands::Level { min_confidence } => Bands::Level {
+                min_confidence: check("question", None, min_confidence, 1.01),
+            },
+        }
+    });
+    let (correct, decided) = tally(bands, None);
     if examples.len() < 20 {
         warnings.push("fewer than 20 examples".into());
     }
@@ -259,8 +311,8 @@ fn decides(threshold: f64) -> bool {
     (0.0..=1.0).contains(&threshold)
 }
 
-/// Thin evidence never makes a question less certain: a side without a deciding threshold
-/// keeps the previous one, else the default.
+/// Thin evidence alone never makes a question less certain: a side without a deciding threshold
+/// keeps the previous one, else the default. `calibrate` then turns off a side that misses the target.
 fn merge(fitted: Bands, previous: Bands, default: Bands) -> Bands {
     let pick = |fitted: f64, previous: f64, default: f64| {
         if decides(fitted) {
@@ -306,6 +358,24 @@ fn merge(fitted: Bands, previous: Bands, default: Bands) -> Bands {
         // Fitted and previous bands share the kind's shape: the calibration id includes the kind.
         _ => fitted,
     }
+}
+
+/// Whether `correct` of `selected` answers is too few for the target: a side that meets it does this badly with a
+/// probability below 1 - `target`. So the evidence needed follows the target. At 0.95, 0 of 2 is enough and 0 of 1
+/// is not.
+fn misses(correct: usize, selected: usize, target: f64) -> bool {
+    // P(X <= correct) for X ~ Binomial(selected, target). Each term comes from its logarithm, because
+    // (1 - target)^selected underflows for a few hundred answers.
+    let mut ln_term = float(selected) * (1.0 - target).ln();
+    let mut probability = ln_term.exp();
+    for count in 1..=correct {
+        let step = float(selected + 1 - count) / float(count) * target / (1.0 - target);
+        ln_term += step.ln();
+        probability += ln_term.exp();
+    }
+
+    // 0 of 1 has a probability of exactly 1 - target, which rounding must not turn into a miss.
+    probability < 1.0 - target - 1e-9
 }
 
 /// Only correct values are candidates: a cutoff at a wrong value adds a wrong answer and no correct one.

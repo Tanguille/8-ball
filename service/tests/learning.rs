@@ -194,6 +194,49 @@ async fn labels_refit_once_recalibrate_after_is_reached() {
 }
 
 #[tokio::test]
+async fn labels_that_contradict_clear_answers_turn_the_side_off_at_once() {
+    let app = fixture("explore = 0.0").await;
+    for state in ["yes-1", "yes-2"] {
+        assert!(
+            fit(&app).await.is_none(),
+            "one wrong answer is too few to turn the side off"
+        );
+        let decision = spec(&app, state).await;
+        assert_eq!(decision.verdict, "yes");
+        app.service.label(decision.id, "no".into()).await.unwrap();
+    }
+    let (bands, report) = fit(&app).await.unwrap();
+    assert_eq!(
+        bands,
+        verdict::Bands::Noul {
+            yes_at: 1.01,
+            no_at: 0.15
+        }
+    );
+    assert_eq!(report.examples, 2);
+    assert_eq!(spec(&app, "yes-3").await.verdict, "unsure");
+    assert_eq!(spec(&app, "no-1").await.verdict, "no");
+}
+
+#[tokio::test]
+async fn an_early_refit_only_turns_a_side_off() {
+    let app = fixture("explore = 0.0").await;
+    for i in 1..=20 {
+        let id = spec(&app, &format!("yes-{i}")).await.id;
+        app.store.set_label(id, "yes").await.unwrap();
+    }
+    // Without "no" examples, this turns the no side off. The next regular refit puts it back on its default.
+    app.service
+        .calibrate("greeting", None, false)
+        .await
+        .unwrap();
+    let (before, _) = fit(&app).await.unwrap();
+    let id = spec(&app, "yes-21").await.id;
+    app.service.label(id, "no".into()).await.unwrap();
+    assert_eq!(fit(&app).await.unwrap().0, before);
+}
+
+#[tokio::test]
 async fn a_refit_keeps_the_precision_target_of_the_last_calibration() {
     let app = fixture("recalibrate_after = 20").await;
     // Labels set straight in the store skip the refit, so the 20th label refits after the manual calibration.

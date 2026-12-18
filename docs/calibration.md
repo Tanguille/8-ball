@@ -8,7 +8,7 @@ If the default bands are more precise than the target, calibration can trade som
 
 ## Calibrate a saved question
 
-Each side needs at least 1 / (1 − precision) labeled cases with clear answers. That means 20 for 0.95, 50 for 0.98, and 100 for 0.99. With fewer labels, `8ball calibrate` stops that side from giving clear answers. An automatic recalibration keeps that side's previous cutoff instead.
+Each side needs at least 1 / (1 − precision) labeled cases with clear answers. That means 20 for 0.95, 50 for 0.98, and 100 for 0.99. With fewer labels, `8ball calibrate` stops that side from giving clear answers. An automatic recalibration keeps that side's previous cutoff instead, unless the labels show that the side misses the target.
 
 1. Review the question and save it as a spec in the configuration.
 2. List unlabeled decisions with `8ball decisions --spec <spec> --unlabelled`. Save each label with `8ball label <id> <value>`. Use evidence such as the outcome of the work to choose the label. An agent can use `decision_review` and `decision_label`.
@@ -20,7 +20,7 @@ The report uses the calibration cases. For an independent test, use a holdout. I
 
 Calibration can add right answers and wrong answers at the same time. Before you accept a calibration, check both counts on unseen cases.
 
-8-ball recalibrates each endpoint when its labeled cases pass a multiple of `recalibrate_after`. It uses saved answers for this step, so it makes no model calls. It keeps the target precision of the last calibration. A side without enough labels keeps its cutoff. You can still run `8ball calibrate` for a spec. During a holdout comparison, set `recalibrate_after = 0` to keep the calibration fixed.
+8-ball recalibrates each endpoint when its labeled cases pass a multiple of `recalibrate_after`. It uses saved answers for this step, so it makes no model calls. It keeps the target precision of the last calibration. A side without enough labels keeps its cutoff. If the labels show that a side misses the target, that side returns `unsure` until a later recalibration turns it on again. A label that contradicts a clear answer starts this check at once. You can still run `8ball calibrate` for a spec. During a holdout comparison, set `recalibrate_after = 0` to keep the calibration fixed.
 
 Each endpoint has its own bands and cache. The escalation endpoint uses only the cases where the default endpoint returned `unsure`. A label applies to every endpoint that judged the case. Each endpoint counts only the cases it judged toward `recalibrate_after`. The review tools list each case once.
 

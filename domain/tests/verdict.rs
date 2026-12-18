@@ -262,8 +262,11 @@ fn merge_falls_back_to_defaults() {
 }
 #[test]
 fn merge_crossing_returns_previous() {
-    // The no side decides at 0.9, above the previous yes_at of 0.85.
-    let examples: Vec<_> = (0..25).map(|_| example(0.9, "no")).collect();
+    // The no side decides at 0.9, above the previous yes_at of 0.85. One wrong yes is too few to turn that side off.
+    let examples: Vec<_> = (0..24)
+        .map(|_| example(0.5, "no"))
+        .chain([example(0.9, "no")])
+        .collect();
     let previous = Bands::Noul {
         yes_at: 0.85,
         no_at: 0.15,
@@ -287,6 +290,125 @@ fn merge_level_keeps_previous() {
     let (bands, _) =
         verdict::calibrate(&kind, BackendKind::Systemone, &[], 0.95, Some(previous)).unwrap();
     assert_eq!(bands, previous);
+}
+#[test]
+fn a_refit_turns_off_a_side_that_misses_the_target() {
+    let previous = Bands::Noul {
+        yes_at: 0.9,
+        no_at: 0.1,
+    };
+    for (right, wrong, expected) in [
+        (3, 7, 1.01),
+        (0, 2, 1.01),
+        (0, 1, 0.9),
+        (1, 1, 0.9),
+        (19, 1, 0.97),
+        // 0.05^300 underflows to 0, which must not read as a miss.
+        (300, 0, 0.97),
+    ] {
+        let examples: Vec<_> = (0..right)
+            .map(|_| example(0.97, "yes"))
+            .chain((0..wrong).map(|_| example(0.97, "no")))
+            .collect();
+        let (bands, report) = verdict::calibrate(
+            &noul(),
+            BackendKind::Systemone,
+            &examples,
+            0.95,
+            Some(previous),
+        )
+        .unwrap();
+        let case = format!("{right} right, {wrong} wrong");
+        assert_eq!(
+            bands,
+            Bands::Noul {
+                yes_at: expected,
+                no_at: 0.1
+            },
+            "{case}"
+        );
+        let off = expected > 1.0;
+        let warning = format!(
+            "yes side: {right} of {} clear answers right, below the 0.95 target; it now answers unsure",
+            right + wrong
+        );
+        assert_eq!(report.warnings.contains(&warning), off, "{case}");
+        let decided = if off { (0, 0) } else { (right, right + wrong) };
+        assert_eq!((report.correct, report.decided), decided, "{case}");
+    }
+}
+#[test]
+fn one_wrong_answer_never_turns_a_side_off() {
+    // Its probability is exactly 1 - target, and rounding put it below that at targets such as 0.97 and 0.99.
+    let previous = Bands::default_for(&noul(), BackendKind::Systemone);
+    for target in [0.5, 0.9, 0.97, 0.99] {
+        let (bands, _) = verdict::calibrate(
+            &noul(),
+            BackendKind::Systemone,
+            &[example(0.97, "no")],
+            target,
+            Some(previous),
+        )
+        .unwrap();
+        assert_eq!(bands, previous, "target {target}");
+    }
+}
+#[test]
+fn a_refit_turns_off_a_no_side_or_a_level_that_misses_the_target() {
+    for (kind, probability, label, previous, expected) in [
+        (
+            noul(),
+            0.03,
+            "yes",
+            Bands::Noul {
+                yes_at: 0.85,
+                no_at: 0.15,
+            },
+            Bands::Noul {
+                yes_at: 0.85,
+                no_at: -0.01,
+            },
+        ),
+        (
+            choice(&["a", "b"]),
+            0.97,
+            "b",
+            Bands::Level {
+                min_confidence: 0.6,
+            },
+            Bands::Level {
+                min_confidence: 1.01,
+            },
+        ),
+    ] {
+        let examples = [example(probability, label), example(probability, label)];
+        let (bands, report) = verdict::calibrate(
+            &kind,
+            BackendKind::Systemone,
+            &examples,
+            0.95,
+            Some(previous),
+        )
+        .unwrap();
+        assert_eq!(bands, expected);
+        assert_eq!(report.decided, 0);
+        assert!(previous.loses_side(bands) && !bands.loses_side(previous));
+    }
+}
+#[test]
+fn a_later_refit_turns_a_side_on_again() {
+    // 20 of 22 fits no cutoff, but it is not clearly below the target either.
+    let examples: Vec<_> = (0..20)
+        .map(|_| example(0.97, "yes"))
+        .chain((0..2).map(|_| example(0.97, "no")))
+        .collect();
+    let off = Bands::Noul {
+        yes_at: 1.01,
+        no_at: 0.15,
+    };
+    let (bands, _) =
+        verdict::calibrate(&noul(), BackendKind::Systemone, &examples, 0.95, Some(off)).unwrap();
+    assert_eq!(bands, Bands::default_for(&noul(), BackendKind::Systemone));
 }
 #[test]
 fn rerank_side_without_evidence_stays_undecided() {

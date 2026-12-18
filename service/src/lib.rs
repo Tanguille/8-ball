@@ -493,7 +493,7 @@ impl Service {
                 .filter(|name| self.endpoints.contains_key(name.as_str()))
             {
                 if let Err(e) = self
-                    .maybe_recalibrate(spec.as_deref(), &question, name)
+                    .maybe_recalibrate(spec.as_deref(), &question, name, &state_hash, &value)
                     .await
                 {
                     tracing::warn!(error = %e, endpoint = %name, "automatic recalibration failed");
@@ -523,13 +523,17 @@ impl Service {
     }
 
     /// Refits a question's bands on `endpoint` each time its labelled states pass a multiple of
-    /// `learning.recalibrate_after`.
+    /// `learning.recalibrate_after`. A new `label` that contradicts the endpoint's clear answer for the state also
+    /// refits at once, but that early refit only turns sides off: an escalation endpoint rarely gets enough labels
+    /// for a regular one.
     // ponytail: inline cached-only refit; move to a background task if it ever needs model calls
     async fn maybe_recalibrate(
         &self,
         spec: Option<&str>,
         question: &Question,
         endpoint: &str,
+        state_hash: &str,
+        label: &str,
     ) -> Result<(), ServiceError> {
         let every = self.config.learning.recalibrate_after;
         let question_hash = verdict::question_hash(question);
@@ -540,13 +544,27 @@ impl Service {
             .store
             .labelled_states(spec, &question_hash, &calibration_id)
             .await?;
-        if count < every {
+        let stored = self.store.calibration(&calibration_id, spec).await?;
+        // A refit keeps the precision target that the last calibration was fitted to.
+        let (previous, precision) = stored.as_ref().map_or_else(
+            || (Bands::default_for(&question.kind, backend), None),
+            |(bands, report)| (*bands, Some(report.target)),
+        );
+        let contradicted = self
+            .store
+            .cached(&calibration_id, state_hash, spec)
+            .await?
+            .is_some_and(|(_, probabilities)| {
+                let answer = verdict::verdict(&question.kind, &probabilities, previous);
+
+                answer != "unsure" && answer != label
+            });
+        if count < every && !contradicted {
             return Ok(());
         }
         let Ok(mut refits) = self.refits.try_lock() else {
             return Ok(());
         };
-        let stored = self.store.calibration(&calibration_id, spec).await?;
         // Refit once the count has crossed a multiple since the last refit, so a refit that a failed probe or a busy
         // lock skipped runs at the next label instead of the next multiple. The count in memory also covers a refit
         // that stored nothing and states that conflicting labels leave out of the fit. After a restart, the examples
@@ -556,21 +574,19 @@ impl Service {
             .get(&key)
             .copied()
             .unwrap_or_else(|| stored.as_ref().map_or(0, |(_, report)| report.examples));
-        if count / every <= fitted / every {
+        let due = count / every > fitted / every;
+        if !due && !contradicted {
             return Ok(());
         }
-        let calibrated = stored.is_some();
-        // A refit keeps the precision target that the last calibration was fitted to.
-        let (previous, precision) = stored.map_or_else(
-            || (Bands::default_for(&question.kind, backend), None),
-            |(bands, report)| (bands, Some(report.target)),
-        );
         let response = self
             .calibrate_question(spec, question, endpoint, precision, true, Some(previous))
             .await?;
+        if !due && !previous.loses_side(response.bands) {
+            return Ok(());
+        }
         // Store changed bands, and kept ones too so the report shows the latest examples and warnings. A fit that
         // keeps the defaults stores nothing, so `calibrated` never flips on an empty fit.
-        if calibrated || response.bands != previous {
+        if stored.is_some() || response.bands != previous {
             self.store
                 .put_calibration(&calibration_id, spec, &response.bands, &response.report)
                 .await?;
@@ -771,7 +787,7 @@ impl Service {
 
     /// Fits a question's bands to its labels. With `previous` bands (an automatic refit), it uses only
     /// answers cached under the current model, and keeps a side's previous threshold when the labels cannot
-    /// set it.
+    /// set it and do not show that it misses the target.
     async fn calibrate_question(
         &self,
         spec: Option<&str>,
