@@ -1,6 +1,7 @@
 //! The decision service, and its REST, MCP and metrics front ends.
 
 use std::{
+    collections::HashMap,
     mem, slice,
     time::{Duration, Instant},
 };
@@ -185,6 +186,15 @@ pub struct QuestionSummary {
     pub last_at: String,
     /// `label` accepts its decisions: the current version of a configured spec, or an ad-hoc question with stored text when `learning.ad_hoc` is on.
     pub labelable: bool,
+    /// One entry per endpoint that has a calibration for the model of its newest answer to this question.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub calibrations: Vec<QuestionCalibration>,
+}
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct QuestionCalibration {
+    pub endpoint: String,
+    pub bands: Bands,
+    pub report: verdict::Report,
 }
 /// `spec` alone selects its current version; `question` alone selects an ad-hoc question; both select an older spec
 /// version or a spec removed from the config.
@@ -376,7 +386,7 @@ pub struct Service {
     metrics: Metrics,
     /// The labelled count of each calibration key at its last automatic refit, in memory only. Its lock is held during
     /// a refit, so concurrent labels skip theirs.
-    refits: Mutex<std::collections::HashMap<String, usize>>,
+    refits: Mutex<HashMap<String, usize>>,
     /// The escalation budget window: its start and the escalations granted in it. A std mutex, held for a few
     /// instructions and never across an await.
     escalations: std::sync::Mutex<(Instant, usize)>,
@@ -601,6 +611,17 @@ impl Service {
         request: QuestionsRequest,
     ) -> Result<QuestionsResponse, ServiceError> {
         let rows = self.store.questions(list_limit(request.limit)?).await?;
+        let mut calibrations: HashMap<_, Vec<_>> = HashMap::new();
+        for row in self.store.question_calibrations().await? {
+            calibrations
+                .entry((row.spec, row.question_hash))
+                .or_default()
+                .push(QuestionCalibration {
+                    endpoint: row.endpoint,
+                    bands: row.bands,
+                    report: row.report,
+                });
+        }
         let questions = rows
             .into_iter()
             .map(|row| {
@@ -614,16 +635,20 @@ impl Service {
                     &row.question_hash,
                     row.question,
                 );
+                let key = (row.spec, row.question_hash);
+                let calibrations = calibrations.remove(&key).unwrap_or_default();
+                let (spec, question_hash) = key;
 
                 QuestionSummary {
-                    spec: row.spec,
-                    question_hash: row.question_hash,
+                    spec,
+                    question_hash,
                     question,
                     decisions: row.decisions,
                     unsure: row.unsure,
                     labelled: row.labelled,
                     last_at: row.last_at,
                     labelable,
+                    calibrations,
                 }
             })
             .collect();

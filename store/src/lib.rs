@@ -1,4 +1,4 @@
-use std::{fs, os::unix::fs::OpenOptionsExt};
+use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 
 use sqlx::types::Json;
 
@@ -41,6 +41,14 @@ pub struct QuestionRow {
     pub unsure: u64,
     pub labelled: u64,
     pub last_at: String,
+}
+/// The calibration of one question on one endpoint.
+pub struct CalibrationRow {
+    pub spec: Option<String>,
+    pub question_hash: String,
+    pub endpoint: String,
+    pub bands: Bands,
+    pub report: Report,
 }
 #[derive(sqlx::FromRow)]
 pub struct DecisionRow {
@@ -314,6 +322,44 @@ impl Store {
         .bind(limit)
         .fetch_all(&self.pool)
         .await?)
+    }
+
+    /// The calibration of every question on each endpoint that answered it. The newest decision names the endpoint's
+    /// current model, so this needs no endpoint: a fit for an older model is left out, as an answer would not use it.
+    // ponytail: the first query reads the decision rows (260 ms for 100k of them, 400 MB). An index on
+    // (spec, question_hash, endpoint, id, calibration_id) covers it if that gets too slow.
+    pub async fn question_calibrations(&self) -> Result<Vec<CalibrationRow>, StoreError> {
+        // With MAX, SQLite takes the bare calibration_id from the row that has the maximum.
+        let newest: Vec<(Option<String>, String, String, String)> = sqlx::query_as(
+            "SELECT spec,question_hash,endpoint,calibration_id,MAX(id) FROM decisions \
+             GROUP BY spec,question_hash,endpoint ORDER BY spec,question_hash,endpoint",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let stored: Vec<(String, Json<Bands>, Json<Report>)> =
+            sqlx::query_as("SELECT calibration_id,bands,report FROM calibrations")
+                .fetch_all(&self.pool)
+                .await?;
+        let stored: HashMap<_, _> = stored
+            .into_iter()
+            .map(|(key, Json(bands), Json(report))| (key, (bands, report)))
+            .collect();
+
+        Ok(newest
+            .into_iter()
+            .filter_map(|(spec, question_hash, endpoint, calibration_id)| {
+                let key = verdict::calibration_key(&calibration_id, spec.as_deref());
+                let (bands, report) = stored.get(&key)?.clone();
+
+                Some(CalibrationRow {
+                    spec,
+                    question_hash,
+                    endpoint,
+                    bands,
+                    report,
+                })
+            })
+            .collect())
     }
 
     pub async fn question(&self, question_hash: &str) -> Result<Option<String>, StoreError> {

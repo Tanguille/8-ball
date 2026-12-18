@@ -522,6 +522,63 @@ async fn shipped_migrations_keep_their_checksums() {
     );
 }
 #[tokio::test]
+async fn question_calibrations_use_the_newest_model_of_each_endpoint() {
+    let (_directory, _, store) = opened().await;
+    // (spec, endpoint, model), oldest first.
+    for (spec, endpoint, model) in [
+        (None, "d3", "old"),
+        (None, "d3", "new"),
+        (None, "big", "big"),
+        (None, "swapped", "old"),
+        (None, "swapped", "uncalibrated"),
+        (Some("greeting"), "d3", "new"),
+        (Some("greeting"), "big", "big"),
+    ] {
+        insert(
+            &store,
+            NewDecision {
+                spec: spec.map(Into::into),
+                endpoint: endpoint.into(),
+                calibration_id: model.into(),
+                ..decision("state")
+            },
+        )
+        .await;
+    }
+    for (model, spec, min_confidence) in [
+        ("old", None, 0.1),
+        ("new", None, 0.2),
+        ("big", None, 0.3),
+        ("big", Some("greeting"), 0.4),
+    ] {
+        store
+            .put_calibration(model, spec, &Bands::Level { min_confidence }, &report())
+            .await
+            .unwrap();
+    }
+    let rows: Vec<_> = store
+        .question_calibrations()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.spec, row.question_hash, row.endpoint, row.bands))
+        .collect();
+    let expected = [
+        (None, "big", 0.3),
+        (None, "d3", 0.2),
+        (Some("greeting"), "big", 0.4),
+    ]
+    .map(|(spec, endpoint, min_confidence)| {
+        (
+            spec.map(String::from),
+            "question".to_owned(),
+            endpoint.to_owned(),
+            Bands::Level { min_confidence },
+        )
+    });
+    assert_eq!(rows, expected);
+}
+#[tokio::test]
 async fn calibration_floats_read_back_bit_identical() {
     let (_directory, _, store) = opened().await;
     // xorshift values in [0, 1), which use every mantissa bit.

@@ -434,3 +434,39 @@ async fn a_spec_learns_from_the_labels_of_its_ad_hoc_twin() {
         "the ad-hoc answers serve the spec's fit"
     );
 }
+
+#[tokio::test]
+async fn questions_shows_the_calibration_of_an_ad_hoc_question() {
+    let (service, store, _mock, _directory) = common::d3(
+        "[specs.greeting]\ntype='noul'\ninstructions='Greeting?'\n[learning]\nexplore=0.0",
+    )
+    .await;
+    let urgent = json!({"id":"q","type":"noul","instructions":"Urgent?"});
+    for i in 1..=20 {
+        let request = json!({"state":format!("yes-{i}"),"questions":[urgent]});
+        let id = common::ask(&service, request).await.id;
+        service.label(id, "yes".into()).await.unwrap();
+    }
+    common::ask(&service, json!({"spec":"greeting","state":"yes-1"})).await;
+
+    // The list needs only the database, so it also works while the endpoint is down.
+    let config = toml::from_str(&common::config("http://127.0.0.1:1", "")).unwrap();
+    let questions = service::Service::new(config, store)
+        .questions(service::QuestionsRequest::default())
+        .await
+        .unwrap()
+        .questions;
+    let [adhoc, spec] =
+        [&questions[0], &questions[1]].map(|row| serde_json::to_value(row).unwrap());
+    assert!(adhoc["spec"].is_null(), "{adhoc}");
+    let calibrations = adhoc["calibrations"].as_array().unwrap();
+    assert_eq!(calibrations.len(), 1);
+    assert_eq!(calibrations[0]["endpoint"], "d3");
+    assert_eq!(
+        calibrations[0]["bands"],
+        json!({"yes_at":0.97,"no_at":0.15})
+    );
+    assert_eq!(calibrations[0]["report"]["examples"], 20);
+    assert_eq!(spec["spec"], "greeting");
+    assert!(spec.get("calibrations").is_none(), "{spec}");
+}

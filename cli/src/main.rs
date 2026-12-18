@@ -234,7 +234,7 @@ enum Command {
         #[command(flatten)]
         remote: Remote,
     },
-    /// List stored questions, most decisions first, with decision, unsure and label counts.
+    /// List stored questions, most decisions first, with decision, unsure and label counts and calibrations.
     Questions {
         #[arg(long)]
         limit: Option<usize>,

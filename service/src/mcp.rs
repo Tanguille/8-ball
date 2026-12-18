@@ -52,7 +52,7 @@ impl Mcp {
 
     #[tool(
         name = "decision_questions",
-        description = "List the questions 8-ball has answered, with decision, unsure and label counts, most decisions first. Use it to find ad-hoc questions that come back often (save the frequent ones as a spec, which you can review and name) and specs that still need labels (calibration needs at least 20)."
+        description = "List the questions 8-ball has answered, with decision, unsure and label counts, most decisions first. `calibrations` lists the fitted thresholds (`bands`) and their report per endpoint; a question without it uses untuned default thresholds. Use it to find ad-hoc questions that come back often (save the frequent ones as a spec, which you can review and name) and specs that still need labels (calibration needs at least 20)."
     )]
     async fn decision_questions(
         &self,

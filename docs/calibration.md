@@ -18,6 +18,8 @@ The report uses the calibration cases. For an independent test, use a holdout. I
 
 8-ball checks the model again every minute. If the question or the model file changes, 8-ball stops using the old calibration. A new llama.cpp build keeps the calibration if the model file stays the same. If `learning.ad_hoc` is on, 8-ball keeps separate calibrations for questions asked on the spot, keyed by their exact text.
 
+To see if a question is calibrated, run `8ball questions`. It lists ad-hoc questions too. A calibrated question has a `calibrations` field with the bands and the report of each endpoint. `8ball doctor` shows saved questions only.
+
 Calibration can add right answers and wrong answers at the same time. Before you accept a calibration, check both counts on unseen cases.
 
 8-ball recalibrates each endpoint when its labeled cases pass a multiple of `recalibrate_after`. It uses saved answers for this step, so it makes no model calls. It keeps the target precision of the last calibration. A side without enough labels keeps its cutoff. If the labels show that a side misses the target, that side returns `unsure` until a later recalibration turns it on again. A label that contradicts a clear answer starts this check at once. You can still run `8ball calibrate` for a spec. During a holdout comparison, set `recalibrate_after = 0` to keep the calibration fixed.
