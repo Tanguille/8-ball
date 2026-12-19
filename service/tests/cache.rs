@@ -78,6 +78,7 @@ async fn spec_uses_bands_but_ad_hoc_uses_defaults() {
             precision: 0.0,
             coverage: 0.0,
             target: 0.95,
+            lost: std::collections::BTreeMap::new(),
             warnings: vec![],
         };
         store
@@ -139,5 +140,6 @@ async fn cache_ids_and_labels_stay_in_the_requested_scope() {
             .label,
         "no"
     );
-    assert!(service.label(adhoc.id, "yes".into()).await.is_err());
+    // A spec can answer with a label of this row, so `label` accepts it although `learning.ad_hoc` is off.
+    service.label(adhoc.id, "yes".into()).await.unwrap();
 }

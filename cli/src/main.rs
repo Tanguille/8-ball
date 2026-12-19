@@ -227,14 +227,15 @@ enum Command {
     Evaluate(EvaluateArgs),
     /// Inspect endpoint detection and health.
     Doctor(Remote),
-    /// Label a saved decision (a current spec, or an ad-hoc question when `learning.ad_hoc` is on).
+    /// Label a saved decision: a current spec, or an ad-hoc question when `learning.ad_hoc` is on or a spec asks the
+    /// same question.
     Label {
         id: i64,
         value: String,
         #[command(flatten)]
         remote: Remote,
     },
-    /// List stored questions, most decisions first, with decision, unsure and label counts.
+    /// List stored questions, most decisions first, with decision, unsure and label counts and calibrations.
     Questions {
         #[arg(long)]
         limit: Option<usize>,
@@ -261,6 +262,8 @@ enum Command {
         /// Precision target, 0.5 to 0.99 (default 0.95).
         #[arg(long)]
         precision: Option<f64>,
+        /// Report the bands without saving them. This still asks the model about labelled states that have no stored
+        /// answer, and stores those answers.
         #[arg(long)]
         dry_run: bool,
         #[command(flatten)]

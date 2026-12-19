@@ -43,7 +43,8 @@ pub struct Learning {
     pub remember: bool,
     /// Share of skipped decisions (noul `no`, triage `rejected`) returned as `unsure`, so the agent checks them.
     pub explore: f64,
-    /// Refit an endpoint's bands each time its labelled states pass a multiple of this; 0 turns it off.
+    /// Refit an endpoint's bands each time its labelled states pass a multiple of this, and when a label changes. A label
+    /// that contradicts a clear answer also checks the bands in use. 0 turns all of this off.
     pub recalibrate_after: usize,
     /// Also learn ad-hoc questions, by their exact text.
     pub ad_hoc: bool,

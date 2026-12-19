@@ -59,6 +59,7 @@ const fn report() -> Report {
         precision: 1.0,
         coverage: 1.0,
         target: 0.95,
+        lost: std::collections::BTreeMap::new(),
         warnings: vec![],
     }
 }
@@ -163,6 +164,19 @@ async fn pruning_keeps_other_rows_of_a_labelled_state() {
             .unwrap(),
         1
     );
+}
+/// A calibration under a new model stores a spec row for a state whose label is on an ad-hoc row.
+#[tokio::test]
+async fn pruning_keeps_spec_rows_of_a_state_labelled_ad_hoc() {
+    let (_directory, path, store) = opened().await;
+    let mut anonymous = decision("a");
+    anonymous.spec = None;
+    anonymous.calibration_id = "old-model".into();
+    let ad_hoc = insert(&store, anonymous).await;
+    store.set_label(ad_hoc, "yes").await.unwrap();
+    insert(&store, decision("a")).await;
+    age_all(&path).await;
+    assert_eq!(store.prune(0).await.unwrap(), 0);
 }
 #[tokio::test]
 async fn calibration_upsert_keeps_latest_bands() {
@@ -371,6 +385,63 @@ async fn labelled_states_and_rows_are_scoped_by_spec() {
 }
 
 #[tokio::test]
+async fn a_spec_reads_ad_hoc_labels_but_never_the_reverse() {
+    let (_directory, _, store) = opened().await;
+    let mut anonymous = decision("a");
+    anonymous.spec = None;
+    let ad_hoc = insert(&store, anonymous).await;
+    let named = insert(&store, decision("b")).await;
+    for id in [ad_hoc, named] {
+        store.set_label(id, "yes").await.unwrap();
+    }
+    for (spec, expected) in [
+        (Some("greeting"), vec![ad_hoc, named]),
+        (Some("greeting-copy"), vec![ad_hoc]),
+        (None, vec![ad_hoc]),
+    ] {
+        let rows = store.labelled(spec, "question").await.unwrap();
+        let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+        assert_eq!(ids, expected, "{spec:?}");
+        let count = store
+            .labelled_states(spec, "question", "model-question")
+            .await
+            .unwrap();
+        assert_eq!(count, expected.len(), "{spec:?}");
+        for (state_hash, id) in [("a", ad_hoc), ("b", named)] {
+            let remembered = store.remembered(spec, "question", state_hash).await;
+            assert_eq!(
+                remembered.unwrap().map(|(id, ..)| id),
+                expected.contains(&id).then_some(id),
+                "{spec:?} {state_hash}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn labelled_prefers_the_label_of_the_spec_over_an_ad_hoc_one() {
+    let (_directory, _, store) = opened().await;
+    let mut anonymous = decision("a");
+    anonymous.spec = None;
+    let ad_hoc = insert(&store, anonymous).await;
+    let named = insert(&store, decision("a")).await;
+    store.set_label(ad_hoc, "yes").await.unwrap();
+    store.set_label(named, "no").await.unwrap();
+    for (spec, expected) in [
+        (Some("greeting"), (named, "no")),
+        (Some("greeting-copy"), (ad_hoc, "yes")),
+        (None, (ad_hoc, "yes")),
+    ] {
+        let rows = store.labelled(spec, "question").await.unwrap();
+        let labels: Vec<_> = rows
+            .iter()
+            .map(|row| (row.id, row.label.as_str()))
+            .collect();
+        assert_eq!(labels, [expected], "{spec:?}");
+    }
+}
+
+#[tokio::test]
 async fn metadata_returns_spec_question_and_state() {
     let (_directory, _, store) = opened().await;
     let id = insert(&store, decision("one")).await;
@@ -435,6 +506,12 @@ async fn unlabelled_lists_one_row_per_state() {
     store.set_label(primary, "yes").await.unwrap();
     assert_eq!(listed(true).await, [(other, "d3".to_owned())]);
     assert_eq!(listed(false).await.len(), 3);
+    // A label on the ad-hoc twin of a state counts too, because the spec already uses it.
+    let mut anonymous = decision("b");
+    anonymous.spec = None;
+    let ad_hoc = insert(&store, anonymous).await;
+    store.set_label(ad_hoc, "yes").await.unwrap();
+    assert_eq!(listed(true).await, []);
     let at = &store
         .decisions(Some("greeting"), "question", false, 1)
         .await
@@ -465,6 +542,7 @@ async fn shipped_migrations_keep_their_checksums() {
         "15c8c29ba14d413817497585c856c2e43dd46fb5ae52b476774e28f2dd8c7aaba5f5535413325b879b6e52c38ff0f5ea",
         "3e0c740f10e925e7ddcf8874bf9d0f216b66af730fb4c1ac26cd85f67ec89207c13c865b484a6249cf5b4c6fb168b5c9",
         "c2d6f8c37d6652c7b96a193ff23c3e2275b5d7038bd55e0109dafe7cb72efc6deaf0bd519797d89581520f4b30e5ed56",
+        "138b061b6b2432429ac172e7bae76535b046b61e0dbf9889517d2b69f18fb8ac323e8366107a69e3e92bd9f1b3906015",
     ];
     assert_eq!(
         checksums,
@@ -473,6 +551,63 @@ async fn shipped_migrations_keep_their_checksums() {
             .collect::<Vec<(i64, String)>>(),
         "a migration changed after it shipped"
     );
+}
+#[tokio::test]
+async fn question_calibrations_use_the_newest_model_of_each_endpoint() {
+    let (_directory, _, store) = opened().await;
+    // (spec, endpoint, model), oldest first.
+    for (spec, endpoint, model) in [
+        (None, "d3", "old"),
+        (None, "d3", "new"),
+        (None, "big", "big"),
+        (None, "swapped", "old"),
+        (None, "swapped", "uncalibrated"),
+        (Some("greeting"), "d3", "new"),
+        (Some("greeting"), "big", "big"),
+    ] {
+        insert(
+            &store,
+            NewDecision {
+                spec: spec.map(Into::into),
+                endpoint: endpoint.into(),
+                calibration_id: model.into(),
+                ..decision("state")
+            },
+        )
+        .await;
+    }
+    for (model, spec, min_confidence) in [
+        ("old", None, 0.1),
+        ("new", None, 0.2),
+        ("big", None, 0.3),
+        ("big", Some("greeting"), 0.4),
+    ] {
+        store
+            .put_calibration(model, spec, &Bands::Level { min_confidence }, &report())
+            .await
+            .unwrap();
+    }
+    let rows: Vec<_> = store
+        .question_calibrations()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.spec, row.question_hash, row.endpoint, row.bands))
+        .collect();
+    let expected = [
+        (None, "big", 0.3),
+        (None, "d3", 0.2),
+        (Some("greeting"), "big", 0.4),
+    ]
+    .map(|(spec, endpoint, min_confidence)| {
+        (
+            spec.map(String::from),
+            "question".to_owned(),
+            endpoint.to_owned(),
+            Bands::Level { min_confidence },
+        )
+    });
+    assert_eq!(rows, expected);
 }
 #[tokio::test]
 async fn calibration_floats_read_back_bit_identical() {
@@ -511,6 +646,50 @@ async fn calibration_floats_read_back_bit_identical() {
             (yes_at.to_bits(), no_at.to_bits()),
             (want_yes.to_bits(), want_no.to_bits()),
             "{pair:?}"
+        );
+    }
+}
+/// Calibrations from before the limit on lost answers can skip a rare answer, so migration 5 deletes those past the
+/// default bands.
+#[tokio::test]
+async fn migration_5_resets_cutoffs_past_the_default_bands() {
+    let (_directory, path, store) = opened().await;
+    let noul = |yes_at, no_at| Bands::Noul { yes_at, no_at };
+    let level = |min_confidence| Bands::Level { min_confidence };
+    // (before, after): a reset row has no examples, so the next label refits it.
+    let rows = [
+        (noul(0.84, 0.15), Some(noul(0.85, 0.15))),
+        (noul(0.97, 0.16), Some(noul(0.97, 0.15))),
+        (noul(1.01, 0.8), Some(noul(1.01, 0.15))),
+        (level(0.59), Some(level(0.6))),
+        (noul(0.85, 0.15), None),
+        (level(0.6), None),
+        (noul(0.97, 0.03), None),
+        (noul(1.01, -0.01), None),
+        (level(1.01), None),
+    ];
+    for (index, (bands, _)) in rows.iter().enumerate() {
+        store
+            .put_calibration(&index.to_string(), Some("greeting"), bands, &report())
+            .await
+            .unwrap();
+    }
+    // The next open runs the migration again, over these rows.
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=5")
+        .execute(&mut fixture(&path).await)
+        .await
+        .unwrap();
+    let store = Store::open(&path).await.unwrap();
+    for (index, (bands, reset)) in rows.into_iter().enumerate() {
+        let (stored, report) = store
+            .calibration(&index.to_string(), Some("greeting"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (stored, report.examples, report.target),
+            reset.map_or((bands, 40, 0.95), |reset| (reset, 0, 0.95)),
+            "{bands:?}"
         );
     }
 }

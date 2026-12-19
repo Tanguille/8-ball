@@ -1,4 +1,4 @@
-use std::{fs, os::unix::fs::OpenOptionsExt};
+use std::{collections::HashMap, fs, os::unix::fs::OpenOptionsExt};
 
 use sqlx::types::Json;
 
@@ -41,6 +41,14 @@ pub struct QuestionRow {
     pub unsure: u64,
     pub labelled: u64,
     pub last_at: String,
+}
+/// The calibration of one question on one endpoint.
+pub struct CalibrationRow {
+    pub spec: Option<String>,
+    pub question_hash: String,
+    pub endpoint: String,
+    pub bands: Bands,
+    pub report: Report,
 }
 #[derive(sqlx::FromRow)]
 pub struct DecisionRow {
@@ -146,7 +154,7 @@ impl Store {
         Ok(row.map(|(id, Json(answer))| (id, answer)))
     }
 
-    /// Returns `(spec, question_hash, state_hash)`.
+    /// Returns `(spec, question_hash, state_hash, label)`.
     pub async fn metadata(
         &self,
         id: i64,
@@ -167,7 +175,7 @@ impl Store {
         state_hash: &str,
     ) -> Result<Vec<String>, StoreError> {
         Ok(sqlx::query_scalar(
-            "SELECT endpoint FROM decisions WHERE spec IS ?1 AND question_hash=?2 AND state_hash=?3 GROUP BY endpoint ORDER BY MIN(id)",
+            "SELECT endpoint FROM decisions WHERE (spec IS ?1 OR spec IS NULL) AND question_hash=?2 AND state_hash=?3 GROUP BY endpoint ORDER BY MIN(id)",
         )
         .bind(spec)
         .bind(question_hash)
@@ -187,13 +195,20 @@ impl Store {
         Ok(result.rows_affected() > 0)
     }
 
+    /// A spec also reads the labels of its ad-hoc twin, the rows without a spec for the same question, so saving a
+    /// recurring question as a spec keeps what it learned. An ad-hoc `spec` (None) matches only those rows, because it
+    /// never learns from a spec. `remembered`, `labelled_states`, `prune` and `decisions` use the same predicate. If a
+    /// state has a label of the spec itself, the ad-hoc one is left out, as in `remembered`.
     pub async fn labelled(
         &self,
         spec: Option<&str>,
         question_hash: &str,
     ) -> Result<Vec<Labelled>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT id,state,state_hash,label FROM decisions WHERE spec IS ?1 AND question_hash=?2 AND label IS NOT NULL ORDER BY id",
+            "SELECT id,state,state_hash,label FROM decisions WHERE question_hash=?2 AND label IS NOT NULL \
+             AND (spec IS ?1 OR (spec IS NULL AND NOT EXISTS (SELECT 1 FROM decisions own \
+               WHERE own.spec IS ?1 AND own.question_hash=?2 AND own.state_hash=decisions.state_hash AND own.label IS NOT NULL))) \
+             ORDER BY id",
         )
         .bind(spec)
         .bind(question_hash)
@@ -201,7 +216,8 @@ impl Store {
         .await?)
     }
 
-    /// The newest labeled decision for this question and state, under any model: a label is the real answer.
+    /// The newest labeled decision for this question and state, under any model: a label is the real answer. A spec's
+    /// own label wins over an ad-hoc one.
     pub async fn remembered(
         &self,
         spec: Option<&str>,
@@ -209,7 +225,8 @@ impl Store {
         state_hash: &str,
     ) -> Result<Option<(i64, Probs, String)>, StoreError> {
         let row: Option<(i64, Json<Probs>, String)> = sqlx::query_as(
-            "SELECT id,answer,label FROM decisions WHERE spec IS ?1 AND question_hash=?2 AND state_hash=?3 AND label IS NOT NULL ORDER BY id DESC LIMIT 1",
+            "SELECT id,answer,label FROM decisions WHERE (spec IS ?1 OR spec IS NULL) AND question_hash=?2 AND state_hash=?3 AND label IS NOT NULL \
+             ORDER BY spec IS NULL,id DESC LIMIT 1",
         )
         .bind(spec)
         .bind(question_hash)
@@ -229,8 +246,8 @@ impl Store {
         calibration_id: &str,
     ) -> Result<usize, StoreError> {
         let count: u64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT state_hash) FROM decisions AS labelled WHERE spec IS ?1 AND question_hash=?2 AND label IS NOT NULL \
-             AND EXISTS (SELECT 1 FROM decisions WHERE calibration_id=?3 AND state_hash=labelled.state_hash AND spec IS ?1)",
+            "SELECT COUNT(DISTINCT state_hash) FROM decisions AS labelled WHERE (spec IS ?1 OR spec IS NULL) AND question_hash=?2 AND label IS NOT NULL \
+             AND EXISTS (SELECT 1 FROM decisions WHERE calibration_id=?3 AND state_hash=labelled.state_hash AND (spec IS ?1 OR spec IS NULL))",
         )
         .bind(spec)
         .bind(question_hash)
@@ -284,7 +301,7 @@ impl Store {
         let result = sqlx::query(
             "DELETE FROM decisions WHERE label IS NULL AND ts < datetime('now',?1) \
              AND NOT EXISTS (SELECT 1 FROM decisions l \
-               WHERE l.spec IS decisions.spec AND l.question_hash=decisions.question_hash \
+               WHERE (l.spec IS decisions.spec OR l.spec IS NULL) AND l.question_hash=decisions.question_hash \
                  AND l.state_hash=decisions.state_hash AND l.label IS NOT NULL)",
         )
         .bind(format!("-{retention_days} days"))
@@ -311,6 +328,44 @@ impl Store {
         .await?)
     }
 
+    /// The calibration of every question on each endpoint that answered it. The newest decision names the endpoint's
+    /// current model, so this needs no endpoint: a fit for an older model is left out, as an answer would not use it.
+    // ponytail: the first query reads the decision rows (260 ms for 100k of them, 400 MB). An index on
+    // (spec, question_hash, endpoint, id, calibration_id) covers it if that gets too slow.
+    pub async fn question_calibrations(&self) -> Result<Vec<CalibrationRow>, StoreError> {
+        // With MAX, SQLite takes the bare calibration_id from the row that has the maximum.
+        let newest: Vec<(Option<String>, String, String, String)> = sqlx::query_as(
+            "SELECT spec,question_hash,endpoint,calibration_id,MAX(id) FROM decisions \
+             GROUP BY spec,question_hash,endpoint ORDER BY spec,question_hash,endpoint",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let stored: Vec<(String, Json<Bands>, Json<Report>)> =
+            sqlx::query_as("SELECT calibration_id,bands,report FROM calibrations")
+                .fetch_all(&self.pool)
+                .await?;
+        let stored: HashMap<_, _> = stored
+            .into_iter()
+            .map(|(key, Json(bands), Json(report))| (key, (bands, report)))
+            .collect();
+
+        Ok(newest
+            .into_iter()
+            .filter_map(|(spec, question_hash, endpoint, calibration_id)| {
+                let key = verdict::calibration_key(&calibration_id, spec.as_deref());
+                let (bands, report) = stored.get(&key)?.clone();
+
+                Some(CalibrationRow {
+                    spec,
+                    question_hash,
+                    endpoint,
+                    bands,
+                    report,
+                })
+            })
+            .collect())
+    }
+
     pub async fn question(&self, question_hash: &str) -> Result<Option<String>, StoreError> {
         Ok(
             sqlx::query_scalar("SELECT question FROM questions WHERE question_hash=?1")
@@ -321,7 +376,7 @@ impl Store {
     }
 
     /// Newest first. `spec` None selects ad-hoc decisions. `unlabelled` lists the newest row of each state that has no
-    /// label on any row, so a case answered by two endpoints is reviewed once.
+    /// label on any row, its ad-hoc twin included, so a case answered by two endpoints is reviewed once.
     pub async fn decisions(
         &self,
         spec: Option<&str>,
@@ -336,8 +391,8 @@ impl Store {
                  id = (SELECT MAX(id) FROM decisions m \
                        WHERE m.spec IS d.spec AND m.question_hash=d.question_hash AND m.state_hash=d.state_hash) \
                  AND NOT EXISTS (SELECT 1 FROM decisions l \
-                       WHERE l.spec IS d.spec AND l.question_hash=d.question_hash AND l.state_hash=d.state_hash \
-                         AND l.label IS NOT NULL))) \
+                       WHERE (l.spec IS d.spec OR l.spec IS NULL) AND l.question_hash=d.question_hash \
+                         AND l.state_hash=d.state_hash AND l.label IS NOT NULL))) \
              ORDER BY id DESC LIMIT ?4",
         )
         .bind(spec)

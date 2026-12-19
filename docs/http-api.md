@@ -6,7 +6,7 @@ If `EIGHTBALL_API_KEY` is set on the server, the protected routes need `Authoriz
 | --- | --- | --- |
 | `POST /v1/ask`, `POST /v1/triage` | Yes | Take the input of `decision_ask` and `decision_triage`. |
 | `POST /v1/label`, `POST /v1/calibrate` | Yes | Take the CLI arguments as JSON: `id`, `value`, `spec`, `precision`, `dry_run`. |
-| `POST /v1/questions`, `POST /v1/decisions` | Yes | Take the CLI arguments as JSON: `limit`, `spec`, `question`, `unlabelled`. `limit` is 1 to 500, and 50 by default. Each `/v1/decisions` row has the `endpoint` that answered. |
+| `POST /v1/questions`, `POST /v1/decisions` | Yes | Take the CLI arguments as JSON: `limit`, `spec`, `question`, `unlabelled`. `limit` is 1 to 500, and 50 by default. Each `/v1/decisions` row has the `endpoint` that answered. See [Questions](#questions) for the calibrations in `/v1/questions`. |
 | `GET /v1/doctor` | Yes | Return the `doctor` report. |
 | `/mcp` | Yes | Serve HTTP MCP. |
 | `GET /healthz` | No | Return `ok`. |
@@ -21,9 +21,19 @@ Service, authentication, and host errors are JSON with an `error` field. Rejecte
 | --- | --- |
 | `decision_ask` | Ask typed questions about `state`. It takes `spec` or `questions`, and an optional `endpoint`, `learn`, and `escalate`. An empty or blank `state` returns 400. |
 | `decision_triage` | Judge at most 64 `items` with one `spec` or `question`. It also takes optional `context`, `keep`, `top_k`, `endpoint`, `learn`, and `escalate`. Every index is in exactly one of `kept`, `unsure`, `rejected`, or `prefiltered` (the items that `top_k` leaves out). `dropped` counts the `rejected` and `prefiltered` items. Identical items share one decision. |
-| `decision_questions` | List the stored questions with their decision, `unsure`, and label counts. |
+| `decision_questions` | List the stored questions with their decision, `unsure`, and label counts, and their [calibrations](#questions). |
 | `decision_review` | List the unlabeled decisions of a `spec` with their ids and states. It leaves out the model's answer, so a label stays independent. |
 | `decision_label` | Label a decision `id` with a `value`, as `label` does. Agents call it for each decision with `report: true`, after the work. |
+
+## Questions
+
+`/v1/questions` and `decision_questions` list saved and ad-hoc questions. A calibrated question has a `calibrations` list, with one entry per endpoint:
+
+```json
+{"endpoint":"d3","bands":{"yes_at":0.97,"no_at":0.15},"report":{"examples":25,"decided":25,"correct":24,"precision":0.96,"coverage":1.0,"target":0.95,"lost":{"no":1},"warnings":["no side: not enough evidence for the target"]}}
+```
+
+For choice and score questions, `bands` has `min_confidence` instead. Without the field, the question has no calibration and uses the default bands. `lost` counts, for each label, the cases that get a different clear answer. Here, 1 `no` case gets `yes`. 8-ball reads the list from its database, so it also works while an endpoint is down. An entry is for the model that gave the endpoint's newest stored answer. After a model change, the entry stays on the old model until the new model answers the question. If `learning.ad_hoc` is off, 8-ball does not use the calibration of an ad-hoc question.
 
 ## Decisions
 

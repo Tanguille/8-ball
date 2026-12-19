@@ -179,20 +179,26 @@ pub async fn greeting_fit(
         .unwrap()
 }
 
+/// A stored `greeting` answer on `d3` with probability `yes`.
+#[must_use]
+pub fn greeting_row(calibration_id: &str, state: &str, yes: f64) -> store::NewDecision {
+    store::NewDecision {
+        spec: Some("greeting".into()),
+        question_hash: verdict::question_hash(&greeting()),
+        question: "{}".into(),
+        calibration_id: calibration_id.into(),
+        state_hash: verdict::short_hash(state),
+        state: state.into(),
+        answer: vec![yes, 1.0 - yes],
+        verdict: "unsure".into(),
+        endpoint: "d3".into(),
+    }
+}
+
 /// A labelled `greeting` decision under a model the service never uses, so only `remember` can find it.
 pub async fn label_under_old_model(store: &Store, state: &str, label: &str) -> i64 {
     let id = store
-        .insert_many(vec![store::NewDecision {
-            spec: Some("greeting".into()),
-            question_hash: verdict::question_hash(&greeting()),
-            question: "{}".into(),
-            calibration_id: "previous-model".into(),
-            state_hash: verdict::short_hash(state),
-            state: state.into(),
-            answer: vec![0.5, 0.5],
-            verdict: "unsure".into(),
-            endpoint: "d3".into(),
-        }])
+        .insert_many(vec![greeting_row("previous-model", state, 0.5)])
         .await
         .unwrap()[0];
     assert!(store.set_label(id, label).await.unwrap());

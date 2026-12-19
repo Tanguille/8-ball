@@ -1,7 +1,7 @@
 use domain::{
     config::BackendKind,
     question::Kind,
-    verdict::{self, Bands, Example},
+    verdict::{self, Bands, Example, Previous},
 };
 
 const fn noul() -> Kind {
@@ -240,7 +240,7 @@ fn merge_keeps_previous_side_without_evidence() {
         BackendKind::Systemone,
         &examples,
         0.95,
-        Some(previous),
+        Some(Previous::Refit(previous)),
     )
     .unwrap();
     let Bands::Noul { yes_at, no_at } = bands else {
@@ -256,14 +256,25 @@ fn merge_falls_back_to_defaults() {
         yes_at: 1.01,
         no_at: -0.01,
     };
-    let (bands, _) =
-        verdict::calibrate(&noul(), BackendKind::Systemone, &[], 0.95, Some(previous)).unwrap();
+    let (bands, _) = verdict::calibrate(
+        &noul(),
+        BackendKind::Systemone,
+        &[],
+        0.95,
+        Some(Previous::Refit(previous)),
+    )
+    .unwrap();
     assert_eq!(bands, Bands::default_for(&noul(), BackendKind::Systemone));
 }
 #[test]
 fn merge_crossing_returns_previous() {
-    // The no side decides at 0.9, above the previous yes_at of 0.85.
-    let examples: Vec<_> = (0..25).map(|_| example(0.9, "no")).collect();
+    // The no side decides at 0.9, above the previous yes_at of 0.85. One wrong yes is too few to turn that side off.
+    // Enough yes labels above 0.9 let the no side go there.
+    let examples: Vec<_> = (0..24)
+        .map(|_| example(0.5, "no"))
+        .chain([example(0.9, "no")])
+        .chain((0..10).map(|_| example(0.95, "yes")))
+        .collect();
     let previous = Bands::Noul {
         yes_at: 0.85,
         no_at: 0.15,
@@ -273,7 +284,7 @@ fn merge_crossing_returns_previous() {
         BackendKind::Systemone,
         &examples,
         0.95,
-        Some(previous),
+        Some(Previous::Refit(previous)),
     )
     .unwrap();
     assert_eq!(bands, previous);
@@ -284,20 +295,154 @@ fn merge_level_keeps_previous() {
     let previous = Bands::Level {
         min_confidence: 0.7,
     };
-    let (bands, _) =
-        verdict::calibrate(&kind, BackendKind::Systemone, &[], 0.95, Some(previous)).unwrap();
+    let (bands, _) = verdict::calibrate(
+        &kind,
+        BackendKind::Systemone,
+        &[],
+        0.95,
+        Some(Previous::Refit(previous)),
+    )
+    .unwrap();
     assert_eq!(bands, previous);
 }
 #[test]
+fn a_refit_turns_off_a_side_that_misses_the_target() {
+    let previous = Bands::Noul {
+        yes_at: 0.9,
+        no_at: 0.1,
+    };
+    for (right, wrong, expected) in [
+        (3, 7, 1.01),
+        (0, 2, 1.01),
+        (0, 1, 0.9),
+        (1, 1, 0.9),
+        (19, 1, 0.97),
+        // 0.05^300 underflows to 0, which must not read as a miss.
+        (300, 0, 0.97),
+    ] {
+        let examples: Vec<_> = (0..right)
+            .map(|_| example(0.97, "yes"))
+            .chain((0..wrong).map(|_| example(0.97, "no")))
+            .collect();
+        let (bands, report) = verdict::calibrate(
+            &noul(),
+            BackendKind::Systemone,
+            &examples,
+            0.95,
+            Some(Previous::Refit(previous)),
+        )
+        .unwrap();
+        let case = format!("{right} right, {wrong} wrong");
+        assert_eq!(
+            bands,
+            Bands::Noul {
+                yes_at: expected,
+                no_at: 0.1
+            },
+            "{case}"
+        );
+        let off = expected > 1.0;
+        let warning = format!(
+            "yes side: {right} of {} clear answers right, below the 0.95 target; it now answers unsure",
+            right + wrong
+        );
+        assert_eq!(report.warnings.contains(&warning), off, "{case}");
+        let decided = if off { (0, 0) } else { (right, right + wrong) };
+        assert_eq!((report.correct, report.decided), decided, "{case}");
+    }
+}
+#[test]
+fn one_wrong_answer_never_turns_a_side_off() {
+    // Its probability is exactly 1 - target, and rounding put it below that at targets such as 0.97 and 0.99.
+    let previous = Bands::default_for(&noul(), BackendKind::Systemone);
+    for target in [0.5, 0.9, 0.97, 0.99] {
+        let (bands, _) = verdict::calibrate(
+            &noul(),
+            BackendKind::Systemone,
+            &[example(0.97, "no")],
+            target,
+            Some(Previous::Refit(previous)),
+        )
+        .unwrap();
+        assert_eq!(bands, previous, "target {target}");
+    }
+}
+#[test]
+fn a_refit_turns_off_a_no_side_or_a_level_that_misses_the_target() {
+    for (kind, probability, label, previous, expected) in [
+        (
+            noul(),
+            0.03,
+            "yes",
+            Bands::Noul {
+                yes_at: 0.85,
+                no_at: 0.15,
+            },
+            Bands::Noul {
+                yes_at: 0.85,
+                no_at: -0.01,
+            },
+        ),
+        (
+            choice(&["a", "b"]),
+            0.97,
+            "b",
+            Bands::Level {
+                min_confidence: 0.6,
+            },
+            Bands::Level {
+                min_confidence: 1.01,
+            },
+        ),
+    ] {
+        let examples = [example(probability, label), example(probability, label)];
+        let (bands, report) = verdict::calibrate(
+            &kind,
+            BackendKind::Systemone,
+            &examples,
+            0.95,
+            Some(Previous::Refit(previous)),
+        )
+        .unwrap();
+        assert_eq!(bands, expected);
+        assert_eq!(report.decided, 0);
+    }
+}
+#[test]
+fn a_later_refit_turns_a_side_on_again() {
+    // 20 of 22 fits no cutoff, but it is not clearly below the target either.
+    let examples: Vec<_> = (0..20)
+        .map(|_| example(0.97, "yes"))
+        .chain((0..2).map(|_| example(0.97, "no")))
+        .collect();
+    let off = Bands::Noul {
+        yes_at: 1.01,
+        no_at: 0.15,
+    };
+    let (bands, _) = verdict::calibrate(
+        &noul(),
+        BackendKind::Systemone,
+        &examples,
+        0.95,
+        Some(Previous::Refit(off)),
+    )
+    .unwrap();
+    assert_eq!(bands, Bands::default_for(&noul(), BackendKind::Systemone));
+}
+#[test]
 fn rerank_side_without_evidence_stays_undecided() {
-    let examples: Vec<_> = (0..25).map(|_| example(0.97, "yes")).collect();
+    // 10 no labels let the yes side decide, and are too few to fit the no side.
+    let examples: Vec<_> = (0..25)
+        .map(|_| example(0.97, "yes"))
+        .chain((0..10).map(|_| example(0.5, "no")))
+        .collect();
     let previous = Bands::default_for(&noul(), BackendKind::Rerank);
     let (bands, _) = verdict::calibrate(
         &noul(),
         BackendKind::Rerank,
         &examples,
         0.95,
-        Some(previous),
+        Some(Previous::Refit(previous)),
     )
     .unwrap();
     let Bands::Noul { yes_at, no_at } = bands else {
@@ -345,4 +490,295 @@ fn level_cutoff_ignores_wrong_examples() {
         (min_confidence - 0.8).abs() < 1e-9,
         "min_confidence = {min_confidence}"
     );
+}
+/// Cases of one `label`, with P(yes) evenly spread up to `to`.
+fn spread(count: u32, from: f64, to: f64, label: &str) -> Vec<Example> {
+    (1..=count)
+        .map(|i| {
+            example(
+                (to - from).mul_add(f64::from(i) / f64::from(count), from),
+                label,
+            )
+        })
+        .collect()
+}
+/// The same cases for the question that asks the opposite, so the yes side gets what the no side had.
+fn opposite(examples: &[Example]) -> Vec<Example> {
+    examples
+        .iter()
+        .map(|case| {
+            example(
+                case.probs[1],
+                if case.label == "yes" { "no" } else { "yes" },
+            )
+        })
+        .collect()
+}
+fn fit(examples: &[Example], previous: Option<Previous>) -> (f64, f64, Vec<String>) {
+    let (bands, report) =
+        verdict::calibrate(&noul(), BackendKind::Systemone, examples, 0.95, previous).unwrap();
+    let Bands::Noul { yes_at, no_at } = bands else {
+        panic!("noul bands")
+    };
+
+    (yes_at, no_at, report.warnings)
+}
+#[test]
+fn a_cutoff_stays_within_its_default_without_labels_of_the_other_answer() {
+    let default = Bands::default_for(&noul(), BackendKind::Systemone);
+    let examples = spread(25, 0.0, 0.8, "no");
+    let warning = "no side: 0 of the 10 'yes' labels needed to go past the default cutoff";
+    let (_, no_at, warnings) = fit(&examples, None);
+    assert!(no_at <= 0.15, "manual no_at = {no_at}");
+    assert!(warnings.contains(&warning.into()), "{warnings:?}");
+    let (_, no_at, warnings) = fit(&examples, Some(Previous::Refit(default)));
+    assert!((no_at - 0.15).abs() < 1e-9, "refit no_at = {no_at}");
+    assert!(warnings.contains(&warning.into()), "{warnings:?}");
+
+    let examples = opposite(&examples);
+    let warning = "yes side: 0 of the 10 'no' labels needed to go past the default cutoff";
+    let (yes_at, _, warnings) = fit(&examples, None);
+    assert!(yes_at >= 0.85, "manual yes_at = {yes_at}");
+    assert!(warnings.contains(&warning.into()), "{warnings:?}");
+    let (yes_at, _, warnings) = fit(&examples, Some(Previous::Refit(default)));
+    assert!((yes_at - 0.85).abs() < 1e-9, "refit yes_at = {yes_at}");
+    assert!(warnings.contains(&warning.into()), "{warnings:?}");
+}
+#[test]
+fn a_cutoff_does_not_swallow_the_rare_answer() {
+    // 100 of 105 cases at or below 0.6 are `no`, so precision alone allows that cutoff. It skips 5 of the 6 yes cases.
+    let mut examples = spread(100, 0.0, 0.6, "no");
+    examples.extend([0.2, 0.3, 0.35, 0.4, 0.5, 0.7].map(|yes| example(yes, "yes")));
+    let (_, no_at, warnings) = fit(&examples, None);
+    assert!((0.0..=0.15).contains(&no_at), "no_at = {no_at}");
+    let warning = "no side: 5 of 6 'yes' labels would be lost at 0.60, so the cutoff is stricter";
+    assert!(warnings.contains(&warning.into()), "{warnings:?}");
+
+    let (yes_at, _, warnings) = fit(&opposite(&examples), None);
+    assert!((0.85..=1.0).contains(&yes_at), "yes_at = {yes_at}");
+    let warning = "yes side: 5 of 6 'no' labels would be lost at 0.40, so the cutoff is stricter";
+    assert!(warnings.contains(&warning.into()), "{warnings:?}");
+}
+#[test]
+fn a_cutoff_past_its_default_loses_at_most_a_tenth_of_the_other_answer() {
+    // 0.6 loses 2 of 10 yes cases, so the fit takes the highest no case below 0.5, which loses 1 of 10.
+    let mut examples = spread(100, 0.0, 0.6, "no");
+    examples.extend([0.3, 0.5].map(|yes| example(yes, "yes")));
+    examples.extend((0..8).map(|_| example(0.9, "yes")));
+    let (_, no_at, _) = fit(&examples, None);
+    assert!((no_at - 0.498).abs() < 1e-9, "no_at = {no_at}");
+
+    // With one yes label less, a cutoff from 0.3 loses more than a tenth of them. Below it, 9 labels are too few.
+    examples.pop();
+    let (_, no_at, _) = fit(&examples, None);
+    assert!(no_at <= 0.15, "no_at = {no_at}");
+}
+#[test]
+fn enough_labels_of_the_other_answer_still_move_a_cutoff_past_its_default() {
+    let mut examples = spread(38, 0.0, 0.79, "no");
+    examples.push(example(0.6, "yes"));
+    examples.extend((0..11).map(|_| example(0.9, "yes")));
+    let (_, no_at, _) = fit(&examples, None);
+    assert!((no_at - 0.79).abs() < 1e-9, "no_at = {no_at}");
+    let (yes_at, _, _) = fit(&opposite(&examples), None);
+    assert!((yes_at - 0.21).abs() < 1e-9, "yes_at = {yes_at}");
+}
+#[test]
+fn a_rare_option_limits_the_confidence_cutoff() {
+    // 40 right answers at confidence 0.5. `c` never has a label, and that does not block the cutoff.
+    let kind = choice(&["a", "b", "c"]);
+    let case = |probs: [f64; 3], label: &str| Example {
+        probs: probs.to_vec(),
+        label: label.into(),
+    };
+    let weak_a = [2.0 / 3.0, 1.0 / 6.0, 1.0 / 6.0];
+    for (right, wrong, expected, warning) in [
+        (0, 0, 0.5, None),
+        (
+            3,
+            0,
+            0.6,
+            Some("question: 3 of the 10 'b' labels needed to go past the default cutoff"),
+        ),
+        (10, 0, 0.5, None),
+        (9, 1, 0.5, None),
+        (
+            8,
+            2,
+            0.6,
+            Some("question: 2 of 10 'b' labels would be lost at 0.50, so the cutoff is stricter"),
+        ),
+    ] {
+        let examples: Vec<_> = (0..40)
+            .map(|_| case(weak_a, "a"))
+            .chain((0..right).map(|_| case([0.05, 0.9, 0.05], "b")))
+            .chain((0..wrong).map(|_| case(weak_a, "b")))
+            .collect();
+        let previous = Previous::Refit(Bands::default_for(&kind, BackendKind::Systemone));
+        let (bands, report) = verdict::calibrate(
+            &kind,
+            BackendKind::Systemone,
+            &examples,
+            0.95,
+            Some(previous),
+        )
+        .unwrap();
+        let Bands::Level { min_confidence } = bands else {
+            panic!("level bands")
+        };
+        let case = format!("{right} right, {wrong} wrong: {:?}", report.warnings);
+        assert!(
+            (min_confidence - expected).abs() < 1e-9,
+            "{min_confidence}, {case}"
+        );
+        assert!(
+            warning.is_none_or(|warning| report.warnings.contains(&warning.into())),
+            "{case}"
+        );
+    }
+}
+#[test]
+fn a_check_does_not_report_the_limits_of_a_fit_it_discards() {
+    let previous = Bands::Noul {
+        yes_at: 0.85,
+        no_at: 0.79,
+    };
+    let mut examples: Vec<_> = (0..25).map(|_| example(0.7, "no")).collect();
+    examples.push(example(0.3, "yes"));
+    let (bands, report) = verdict::calibrate(
+        &noul(),
+        BackendKind::Systemone,
+        &examples,
+        0.95,
+        Some(Previous::Check(previous)),
+    )
+    .unwrap();
+    assert_eq!(bands, previous);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+#[test]
+fn a_refit_drops_a_previous_cutoff_past_its_default_that_the_labels_do_not_allow() {
+    // 5 cases of one label fit no cutoff, so without the limit each previous cutoff stays.
+    let noul_case = |yes_at, no_at| (noul(), Bands::Noul { yes_at, no_at });
+    let level_case = |min_confidence| (choice(&["a", "b"]), Bands::Level { min_confidence });
+    let cases = |label: &str, other: &str, others: usize| -> Vec<_> {
+        let yes = |label: &str| {
+            if ["yes", "a"].contains(&label) {
+                0.95
+            } else {
+                0.05
+            }
+        };
+        (0..5)
+            .map(|_| example(yes(label), label))
+            .chain((0..others).map(|_| example(yes(other), other)))
+            .collect()
+    };
+    for ((kind, previous), backend, examples, (_, expected)) in [
+        (
+            noul_case(0.85, 0.5),
+            BackendKind::Systemone,
+            cases("no", "yes", 9),
+            noul_case(0.85, 0.15),
+        ),
+        (
+            noul_case(0.85, 0.5),
+            BackendKind::Systemone,
+            cases("no", "yes", 10),
+            noul_case(0.85, 0.5),
+        ),
+        (
+            noul_case(0.5, 0.15),
+            BackendKind::Systemone,
+            cases("yes", "no", 9),
+            noul_case(0.85, 0.15),
+        ),
+        (
+            noul_case(0.5, 0.15),
+            BackendKind::Systemone,
+            cases("yes", "no", 10),
+            noul_case(0.5, 0.15),
+        ),
+        // A stricter cutoff needs no labels of the other answer.
+        (
+            noul_case(0.9, 0.1),
+            BackendKind::Systemone,
+            cases("no", "yes", 0),
+            noul_case(0.9, 0.1),
+        ),
+        // The no side fits at 0.9 and crosses the yes side, so the previous cutoffs stay, within the limit.
+        (
+            noul_case(0.5, 0.1),
+            BackendKind::Systemone,
+            cases("no", "yes", 10)
+                .into_iter()
+                .chain((0..20).map(|_| example(0.5, "no")))
+                .chain([example(0.9, "no")])
+                .collect(),
+            noul_case(0.85, 0.1),
+        ),
+        // A reranker never decides by default, so there every cutoff that decides has the limit.
+        (
+            noul_case(0.9, 0.1),
+            BackendKind::Rerank,
+            cases("no", "yes", 0),
+            noul_case(1.01, -0.01),
+        ),
+        (
+            level_case(0.3),
+            BackendKind::Systemone,
+            cases("a", "b", 9),
+            level_case(0.6),
+        ),
+        (
+            level_case(0.3),
+            BackendKind::Systemone,
+            cases("a", "b", 0),
+            level_case(0.6),
+        ),
+    ] {
+        let (bands, report) = verdict::calibrate(
+            &kind,
+            backend,
+            &examples,
+            0.95,
+            Some(Previous::Refit(previous)),
+        )
+        .unwrap();
+        let case = format!(
+            "{backend:?} {previous:?}, {} cases: {:?}",
+            examples.len(),
+            report.warnings
+        );
+        assert_eq!(bands, expected, "{case}");
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("' labels ")),
+            bands != previous,
+            "{case}"
+        );
+    }
+}
+#[test]
+fn the_report_counts_lost_answers_per_label() {
+    // 1 no case gets `yes`. An unsure case is not lost.
+    let mut examples: Vec<_> = (0..24).map(|_| example(0.97, "yes")).collect();
+    examples.extend([example(0.97, "no"), example(0.5, "yes")]);
+    let previous = Previous::Refit(Bands::default_for(&noul(), BackendKind::Systemone));
+    let (_, report) = verdict::calibrate(
+        &noul(),
+        BackendKind::Systemone,
+        &examples,
+        0.95,
+        Some(previous),
+    )
+    .unwrap();
+    let mut report = serde_json::to_value(report).unwrap();
+    assert_eq!(report["lost"], serde_json::json!({"no": 1}));
+
+    // Reports from before this field still load.
+    report.as_object_mut().unwrap().remove("lost");
+    assert!(serde_json::from_value::<verdict::Report>(report).is_ok());
 }
