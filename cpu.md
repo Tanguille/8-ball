@@ -2,13 +2,13 @@
 
 All models ran on the CPU of the GitHub runner.
 
-Run on 2026-12-27, 8-ball commit a6a5df8b465057b31ce8d72151be46df12a96cdf, [run](https://github.com/Tanguille/8-ball/actions/runs/52075656065).
+Run on 2026-12-27, 8-ball commit 7acdb79dd4cc75a25e47c575442bd8c7322c71dd, [run](https://github.com/Tanguille/8-ball/actions/runs/52117221502).
 
 | Method | Decided | Wrong | Accuracy of decided | Correct of all | Correct vs d3 (95% CI) | Accuracy at 90% coverage | Mean time | Speed vs d3 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| d3 (vllm-d3-nano-Q8_0.gguf) | 90% | 10 | 98.2% | 88.8% | reference | 98.3% | 845 ms | 1.0x |
-| rerank (bge-reranker-v2-m3-Q8_0.gguf) | 0% | 0 | - | 0.0% | -88.8 (-91.3 to -86.3) | 55.4% | 128 ms | 6.6x |
-| chat (Qwen3.5-0.8B-Q8_0.gguf) | 35% | 31 | 85.2% | 29.7% | -59.2 (-63.7 to -54.3) | 56.3% | 350 ms | 2.4x |
+| d3 (vllm-d3-nano-Q8_0.gguf) | 90% | 10 | 98.2% | 88.8% | reference | 98.3% | 828 ms | 1.0x |
+| rerank (bge-reranker-v2-m3-Q8_0.gguf) | 0% | 0 | - | 0.0% | -88.8 (-91.3 to -86.3) | 55.4% | 126 ms | 6.6x |
+| chat (Qwen3.5-0.8B-Q8_0.gguf) | 35% | 31 | 85.2% | 29.7% | -59.2 (-63.7 to -54.3) | 56.3% | 344 ms | 2.4x |
 
 Per task, accuracy of decided (decided share):
 
