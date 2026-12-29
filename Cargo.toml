@@ -38,7 +38,7 @@ indexmap = { version = "2.15.0", features = ["serde"] }
 # Only the record reader, for the benchmark datasets: Snappy-compressed parquet files.
 parquet = { version = "60.3.0", default-features = false, features = ["snap"] }
 prometheus-client = "0.26.0"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["json", "rustls"] }
 rmcp = "3.17.1"
 # The version rmcp re-exports, so JsonSchema stays one trait across crates.
 schemars = "1.2.3"
